@@ -1,7 +1,8 @@
 import { GoogleGenAI } from "@google/genai";
 import { parseContract, type LoopContract } from "./contract";
+import type { ModelTextClient } from "./model-client";
 
-const SYSTEM = `You compile a natural-language goal into a loop contract for ProofLoop.
+export const COMPILE_SYSTEM = `You compile a natural-language goal into a loop contract for ProofLoop.
 ProofLoop proves a goal by running verifier commands. Each command succeeds only when its exit code is 0.
 Return ONLY JSON with this shape:
 {
@@ -40,26 +41,47 @@ export function geminiCredentials(): { apiKey: string; model: string } | null {
   };
 }
 
-export async function compileWithGemini(goal: string): Promise<{ contract: LoopContract; model: string }> {
+export function createGeminiTextClient(): ModelTextClient | null {
   const credentials = geminiCredentials();
-  if (!credentials) {
+  if (!credentials) return null;
+  return {
+    provider: "gemini",
+    model: credentials.model,
+    apiKey: credentials.apiKey,
+    async complete({ system, user }) {
+      const ai = new GoogleGenAI({ apiKey: credentials.apiKey });
+      const response = await ai.models.generateContent({
+        model: credentials.model,
+        contents: user,
+        config: {
+          systemInstruction: system,
+          responseMimeType: "application/json",
+          temperature: 0,
+        },
+      });
+      if (!response.text?.trim()) {
+        throw new Error("The model returned an empty response.");
+      }
+      return response.text;
+    },
+  };
+}
+
+export async function compileWithGemini(goal: string): Promise<{ contract: LoopContract; model: string }> {
+  const client = createGeminiTextClient();
+  if (!client) {
     throw new Error("No Gemini API key is set.");
   }
-  const ai = new GoogleGenAI({ apiKey: credentials.apiKey });
-  const response = await ai.models.generateContent({
-    model: credentials.model,
-    contents: goal,
-    config: {
-      systemInstruction: SYSTEM,
-      responseMimeType: "application/json",
-      temperature: 0,
-    },
-  });
-  const text = response.text;
-  if (!text?.trim()) {
-    throw new Error("The model returned an empty contract.");
+  let text: string;
+  try {
+    text = await client.complete({ system: COMPILE_SYSTEM, user: goal });
+  } catch (error) {
+    if (error instanceof Error && error.message === "The model returned an empty response.") {
+      throw new Error("The model returned an empty contract.");
+    }
+    throw error;
   }
-  return { contract: parseContract(parseJson(text)), model: credentials.model };
+  return { contract: parseContract(parseJson(text)), model: client.model };
 }
 
 function parseJson(text: string): unknown {

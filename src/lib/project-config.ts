@@ -5,9 +5,12 @@ import type { Policy } from "./contract";
 
 export type AcceptStrategy = "branch" | "apply-uncommitted";
 
+export const AGENT_PROVIDERS = ["gemini", "open", "local"] as const;
+export type AgentProviderName = (typeof AGENT_PROVIDERS)[number];
+
 export type ProjectConfig = {
   version: 1;
-  agent: { provider: "gemini" };
+  agent: { provider: AgentProviderName; fallback: AgentProviderName };
   verify: { commands: string[] };
   write: { globs: string[] };
   delete: Policy;
@@ -43,9 +46,11 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
     throw new Error(`${filename}: version must be 1.`);
   }
   const agent = mapping(record.agent, `${filename}: agent`);
-  if (agent.provider !== "gemini") {
-    throw new Error(`${filename}: agent.provider must be gemini.`);
-  }
+  const provider = parseAgentProvider(agent.provider, `${filename}: agent.provider`);
+  const fallback =
+    agent.fallback == null
+      ? defaultAgentFallback(provider)
+      : parseAgentProvider(agent.fallback, `${filename}: agent.fallback`);
   const verify = mapping(record.verify, `${filename}: verify`);
   const commands = stringList(verify.commands, `${filename}: verify.commands`);
   if (commands.length === 0) {
@@ -58,7 +63,7 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
   }
   return {
     version: 1,
-    agent: { provider: "gemini" },
+    agent: { provider, fallback },
     verify: { commands },
     write: { globs },
     delete: parseDelete(record.delete, filename),
@@ -98,7 +103,7 @@ export function suggestProjectConfig(root: string): { config: ProjectConfig; rea
   return {
     config: {
       version: 1,
-      agent: { provider: "gemini" },
+      agent: { provider: "gemini", fallback: "open" },
       verify: { commands },
       write: { globs: ["**/*"] },
       delete: "require-approval",
@@ -141,6 +146,27 @@ function readPythonTest(root: string): string | null {
   const requirements = path.join(root, "requirements.txt");
   if (existsSync(requirements) && /^pytest([=<>\s]|$)/im.test(readFileSync(requirements, "utf8"))) return "pytest";
   return null;
+}
+
+export function defaultAgentFallback(provider: AgentProviderName): AgentProviderName {
+  if (provider === "gemini") return "open";
+  if (provider === "open") return "gemini";
+  return "local";
+}
+
+/** Provider, then fallback, then the local compiler. Duplicates are dropped. */
+export function agentRoute(agent: { provider: AgentProviderName; fallback?: AgentProviderName }): AgentProviderName[] {
+  const fallback = agent.fallback ?? defaultAgentFallback(agent.provider);
+  const order: AgentProviderName[] = [];
+  for (const name of [agent.provider, fallback, "local" as const]) {
+    if (!order.includes(name)) order.push(name);
+  }
+  return order;
+}
+
+function parseAgentProvider(value: unknown, label: string): AgentProviderName {
+  if (value === "gemini" || value === "open" || value === "local") return value;
+  throw new Error(`${label} must be gemini, open, or local.`);
 }
 
 function mapping(value: unknown, label: string): Record<string, unknown> {

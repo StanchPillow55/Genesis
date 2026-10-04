@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import type { AgentBackend } from "./agent";
 import { executeCommand } from "./command-choke";
 import type { LoopContract } from "./contract";
-import { createGeminiAgentBackend } from "./gemini-agent";
-import { geminiCredentials } from "./gemini";
 import type { ApprovalRequest } from "./harness";
+import { createRoutedAgentBackend } from "./model-route";
+import { agentRoute, loadProjectConfig } from "./project-config";
 import { listProjectFiles, runProjectLoop, type RunView } from "./project-run";
 import { loadSeedProject } from "./sample-project";
 import type { ProjectSession } from "./session";
@@ -80,7 +80,7 @@ export async function startLocalRun(options: {
   void runProjectLoop({
     workspace,
     contract,
-    backend: options.backend ?? defaultBackend(),
+    backend: options.backend ?? defaultBackend(options.session),
     signal: abort.signal,
     shouldPause: () => run.paused,
     waitResume: () =>
@@ -232,14 +232,11 @@ function sampleFiles(): Record<string, string> {
   };
 }
 
-function defaultBackend(): AgentBackend {
-  if (geminiCredentials()) return createGeminiAgentBackend();
-  return {
-    name: "gemini",
-    async proposeStep() {
-      throw new Error("No Gemini API key is set. A live model did not run.");
-    },
-  };
+function defaultBackend(session: ProjectSession): AgentBackend {
+  const config = session.kind === "project" ? loadProjectConfig(session.root) : null;
+  return createRoutedAgentBackend({
+    order: config ? agentRoute(config.agent) : agentRoute({ provider: "gemini", fallback: "open" }),
+  });
 }
 
 function abortError(): Error {

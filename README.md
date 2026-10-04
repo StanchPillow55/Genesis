@@ -29,9 +29,15 @@ Write the project config once. ProofLoop reads it on later runs and does not red
 npx proofloop init .
 ```
 
-`proofloop.yaml` names the agent provider, verifier commands, write globs, delete policy, attempt limit, and accept strategy (`branch` or `apply-uncommitted`). Init may suggest `npm test` from package.json or `pytest` from Python metadata. Invalid config is rejected with the field name.
+`proofloop.yaml` names the agent provider and fallback, verifier commands, write globs, delete policy, attempt limit, and accept strategy (`branch` or `apply-uncommitted`). Init may suggest `npm test` from package.json or `pytest` from Python metadata. Invalid config is rejected with the field name.
 
-Compiling a project goal uses that file for the verifier, write policy, and attempt limit. Gemini, when a key is set, only turns the sentence into the goal and uncertainty. A command the model infers does not replace the config. The sample session still compiles to the signup fixture. An unclear sentence still sets uncertainty.
+```yaml
+agent:
+  provider: gemini   # gemini, open, or local
+  fallback: open     # tried when the provider is unset or its call fails
+```
+
+`agent.provider: open` with `agent.fallback: gemini` tries the open model first. `fallback: local` skips the other model. The local compiler is still last when both model calls fail. A command the model infers does not replace the config. Compiling a project goal uses that file for the verifier, write policy, and attempt limit. A configured model only turns the sentence into the goal and uncertainty. The sample session still compiles to the signup fixture. An unclear sentence still sets uncertainty.
 
 `open` and `ui` canonicalize the directory, register a `ProjectSession`, start the server on `127.0.0.1`, and open the browser. Each launch creates a token and injects it into the page. `/api/agent`, `/api/verify`, `/api/exec`, and `/api/session` reject a missing token with 401 and a bad origin or unknown project id with 403. Those routes resolve the directory from the project id. A path in the request body is ignored. The sample signup project stays available as its own session.
 
@@ -41,25 +47,38 @@ Verifier commands come from the contract and run through one shell choke point. 
 
 The page is a run control surface: goal, contract, the current attempt, the agent action, approvals and amendments, the diff of changed files, verifier results, policy decisions, and proof. It does not browse the project. Pause, resume, and stop stay on the same run. Accept creates the `proofloop/` branch. Discard removes the worktree.
 
-Optional model key, in `.env.local` (gitignored, never commit it):
+Model endpoints, in `.env.local` (gitignored, never commit it). Compile and `AgentBackend.proposeStep` share one order: Gemini when a key is set and the call succeeds, then an OpenAI-compatible open model when its base URL is set and the call succeeds, then the local compiler or the deterministic test double. A failed call is not reported as a successful model response.
 
 ```bash
+# Gemini. Tried first unless proofloop.yaml names another provider.
 GEMINI_API_KEY=your-key
 # or GOOGLE_API_KEY=your-key
 # GEMINI_MODEL=gemini-3.8-flash
+
+# Open model. Any OpenAI-compatible chat completions server.
+# Local Ollama needs no Google account and no Gemini key:
+#   ollama pull llama3.1
+#   ollama serve
+PROOFLOOP_OPEN_BASE_URL=http://127.0.0.1:11434/v1
+# Optional. When the base URL is set and this is omitted, the model id is llama3.1.
+# PROOFLOOP_OPEN_MODEL=llama3.1
+# Optional. Ollama does not need a key. This value is not the Gemini key.
+# PROOFLOOP_OPEN_API_KEY=
 ```
 
-Without a key the header says **Local compiler**. The local compiler still parses the sentence (don't touch the tests, ask before deleting, max attempts). The demo loop still runs on a deterministic double, which is not a live model, and it still cannot be marked done without a proof object. With a key, Run loop asks Gemini for each step through `AgentBackend.proposeStep`. The model does not decide when the loop stops.
+`PROOFLOOP_OPEN_BASE_URL` is the OpenAI-compatible root. ProofLoop posts to `{base}/chat/completions`. It sends `PROOFLOOP_OPEN_API_KEY` as a bearer token only when that variable is set. It does not send `GEMINI_API_KEY` or `GOOGLE_API_KEY` to this endpoint.
+
+With neither Gemini nor an open base URL, the header says **Local compiler**. The local compiler still parses the sentence (don't touch the tests, ask before deleting, max attempts). The demo loop still runs on a deterministic double, which is not a live model, and it still cannot be marked done without a proof object. When a model is configured, Run loop asks it for each step through `AgentBackend.proposeStep`. The model does not decide when the loop stops.
 
 ## Model, license, and dependencies
 
 - **License:** [MIT](LICENSE), Copyright 2026 Bradley Haraguchi.
-- **Model:** `gemini-3.8-flash` through the Gemini API (`@google/genai`). It compiles a natural-language goal into the loop contract and does not run the harness. Override it with `GEMINI_MODEL`. If that call fails, the local compiler is the fallback. `gemma-4-31b-it` accepts the same request, but the app route then returned HTTP 503 and HTTP 500, so it is not the configured model.
+- **Model:** `gemini-3.8-flash` through the Gemini API (`@google/genai`) when `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. Override it with `GEMINI_MODEL`. If that call is missing or fails, ProofLoop tries the open model at `PROOFLOOP_OPEN_BASE_URL` (`PROOFLOOP_OPEN_MODEL`, default `llama3.1` only when the base URL is set). If that call is missing or fails, the local compiler and the deterministic double are used. `llama3.1` is the instruct model Ollama serves under that tag. `gemma-4-31b-it` accepts the same Gemini request, but the app route then returned HTTP 503 and HTTP 500, so it is not the configured Gemini model.
 - **Key dependencies:** Next.js, React, `@google/genai`, and `typescript` (used at runtime to compile the signup fixture before the isolated VM runs it).
 
 ## Agent
 
-The harness calls `AgentBackend.proposeStep` and applies the returned writes and deletes through the workspace. `src/lib/signup-double.ts` is the deterministic double used by tests and by the demo when no API key is set. `src/lib/gemini-agent.ts` calls Gemini when `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. If neither key is set, that backend throws and does not invent a step.
+The harness calls `AgentBackend.proposeStep` and applies the returned writes and deletes through the workspace. The routed backend tries Gemini, then the open model, then `src/lib/signup-double.ts`. That double is deterministic. It is not a live model, and a failed model call does not invent a step that claims one ran. `src/lib/gemini-agent.ts` still refuses to invent a step when it is used on its own with no Gemini key. `proofloop.yaml` `agent.provider` and `agent.fallback` are the order for both compile and `proposeStep`.
 
 ## Demo in under a minute
 

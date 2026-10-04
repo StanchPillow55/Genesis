@@ -15,7 +15,7 @@ import {
   parseContract,
   type LoopContract,
 } from "@/lib/contract";
-import { createRemoteGeminiBackend } from "@/lib/agent-client";
+import { createRemoteAgentBackend } from "@/lib/agent-client";
 import { createSignupDouble } from "@/lib/signup-double";
 import {
   proofAllowsDone,
@@ -43,7 +43,7 @@ type CheckView = {
   detail: string;
 };
 
-type CompilerMode = "gemini" | "fallback" | null;
+type CompilerMode = "gemini" | "open" | "fallback" | null;
 
 const INITIAL_CHECKS: CheckView[] = [
   {
@@ -66,6 +66,19 @@ const INITIAL_CHECKS: CheckView[] = [
   },
 ];
 
+function compilerBadge(
+  mode: CompilerMode,
+  model: string | null,
+  geminiConfigured: boolean,
+  openConfigured: boolean,
+): string {
+  if (mode === "gemini" || mode === "open") return model ?? "Model";
+  if (mode === "fallback") return "Local compiler";
+  if (geminiConfigured) return "API key found";
+  if (openConfigured) return "Open model ready";
+  return "Local compiler ready";
+}
+
 const STATUS_LABEL: Record<RunStatus, string> = {
   idle: "Idle",
   running: "Running",
@@ -77,11 +90,13 @@ const STATUS_LABEL: Record<RunStatus, string> = {
 export function ProofLoopApp({
   seed,
   geminiConfigured,
+  openConfigured,
   session,
   token,
 }: {
   seed: SeedProject;
   geminiConfigured: boolean;
+  openConfigured: boolean;
   session: PublicSession;
   token: string;
 }) {
@@ -338,14 +353,15 @@ export function ProofLoopApp({
         "Goal created",
         sentence,
       );
+      const usedModel = data.compiler === "gemini" || data.compiler === "open";
       const compiled = stampEvent(
         "contract-compiled",
-        data.compiler === "gemini"
-          ? `Contract compiled by ${data.model ?? "the model"}`
-          : "Contract compiled locally",
-        data.compiler === "gemini"
+        usedModel ? `Contract compiled by ${data.model ?? "the model"}` : "Contract compiled locally",
+        usedModel
           ? `${data.model ?? "The model"} turned the sentence into a loop contract. It does not decide when the loop stops.`
-          : "No model key is in this session, so the local compiler read the sentence itself. The harness still owns termination.",
+          : data.warning
+            ? "The model call failed, so the local compiler read the sentence. The harness still owns termination."
+            : "The local compiler read the sentence. The harness still owns termination.",
       );
       compileEvents.current = [created, compiled];
       setTimeline((current) => {
@@ -483,7 +499,10 @@ export function ProofLoopApp({
             crash: data.crash,
           };
         },
-        backend: geminiConfigured ? createRemoteGeminiBackend(token, session.projectId) : createSignupDouble(),
+        backend:
+          geminiConfigured || openConfigured
+            ? createRemoteAgentBackend(token, session.projectId)
+            : createSignupDouble(),
         shell: async (command) => {
           const response = await fetch("/api/exec", {
             method: "POST",
@@ -672,15 +691,7 @@ export function ProofLoopApp({
             <Badge variant="outline">
               {session.kind === "sample" ? "Sample session" : "Project session"} {session.projectId}
             </Badge>
-            <Badge variant="outline">
-              {compilerMode === "gemini"
-                ? compilerModel ?? "Model"
-                : compilerMode === "fallback"
-                  ? "Local compiler"
-                  : geminiConfigured
-                    ? "API key found"
-                    : "Local compiler ready"}
-            </Badge>
+            <Badge variant="outline">{compilerBadge(compilerMode, compilerModel, geminiConfigured, openConfigured)}</Badge>
           </div>
         </div>
       </header>
@@ -776,8 +787,10 @@ export function ProofLoopApp({
                 <CardDescription>
                   Say what done means. Mention tests, deletes, or a max attempt count if you care about them.
                   {geminiConfigured
-                    ? " A Gemini key is set, so Run loop asks that model for each step. The model does not decide when the loop is done."
-                    : " No model key is set, so Run loop uses a deterministic double and does not pretend a live model ran."}
+                    ? " A Gemini key is set, so Run loop asks Gemini first, then the open model if that call fails. The model does not decide when the loop is done."
+                    : openConfigured
+                      ? " An open model endpoint is set, so Run loop asks that model for each step. If the call fails, a deterministic double runs and does not pretend a live model ran."
+                      : " Run loop uses a deterministic double and does not pretend a live model ran."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">

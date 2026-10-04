@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { parseJsonObject, parseProposedStep, type AgentBackend, type AgentContext } from "./agent";
 import { geminiCredentials } from "./gemini";
 
-const SYSTEM = `You are a coding agent inside ProofLoop. You propose one workspace step. You do not decide when the task is done.
+export const AGENT_SYSTEM = `You are a coding agent inside ProofLoop. You propose one workspace step. You do not decide when the task is done.
 Return ONLY JSON:
 {
   "rationale": string,
@@ -33,7 +33,7 @@ export function createGeminiAgentBackend(options?: {
         throw new Error("No Gemini API key is set. A live model did not run.");
       }
       const generate = options?.generate ?? generateWithGemini;
-      const text = await generate(renderPrompt(context));
+      const text = await generate(renderAgentPrompt(context));
       return parseProposedStep(parseJsonObject(text));
     },
   };
@@ -49,7 +49,7 @@ async function generateWithGemini(prompt: string): Promise<string> {
     model: credentials.model,
     contents: prompt,
     config: {
-      systemInstruction: SYSTEM,
+      systemInstruction: AGENT_SYSTEM,
       responseMimeType: "application/json",
       temperature: 0,
     },
@@ -60,7 +60,7 @@ async function generateWithGemini(prompt: string): Promise<string> {
   return response.text;
 }
 
-function renderPrompt(context: AgentContext): string {
+export function renderAgentPrompt(context: AgentContext): string {
   const files = context.files
     .map((file) => `----- ${file.path}\n${file.contents}`)
     .join("\n\n");

@@ -131,7 +131,7 @@ async function initRepo(): Promise<string> {
   await writeFile(path.join(root, "note.txt"), "broken\n");
   const config: ProjectConfig = {
     version: 1,
-    agent: { provider: "gemini" },
+    agent: { provider: "gemini", fallback: "open" },
     verify: { commands: ["node check.js"] },
     write: { globs: ["**/*"] },
     delete: "deny",

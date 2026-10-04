@@ -7,7 +7,7 @@ import { createMemoryWorkspace, policyFromContract } from "./workspace";
 
 const config: ProjectConfig = {
   version: 1,
-  agent: { provider: "gemini" },
+  agent: { provider: "gemini", fallback: "open" },
   verify: { commands: ["pytest"] },
   write: { globs: ["src/**"] },
   delete: "deny",
