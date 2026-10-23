@@ -70,6 +70,45 @@ PROOFLOOP_OPEN_BASE_URL=http://127.0.0.1:11434/v1
 
 With neither Gemini nor an open base URL, the header says **Local compiler**. The local compiler still parses the sentence (don't touch the tests, ask before deleting, max attempts). The demo loop still runs on a deterministic double, which is not a live model, and it still cannot be marked done without a proof object. When a model is configured, Run loop asks it for each step through `AgentBackend.proposeStep`. The model does not decide when the loop stops.
 
+## Headless run
+
+`proofloop run` is the same loop as a project session, without a browser. It reads `proofloop.yaml` (that file stays the source of truth), checks out a worktree, and writes `.proofloop/proofs/<id>.json`. The file is the decision record: goal, git revision, verifier results, policy decisions, agent id, and budgets. Budgets are `maxAttempts`, the attempt count, a time ceiling, and a token ceiling. Replay loads that record. It does not rebuild a timeline.
+
+```bash
+npx proofloop run --root . "Make the tests pass"
+```
+
+Accept defaults to a `proofloop/...` branch. The checkout you started from stays clean. `--accept apply-uncommitted` is the opt-in that copies the diff back. A run that does not prove discards the worktree.
+
+The model order is the block above. Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL`, default `gemini-3.8-flash`) runs first when a key is set. Then the OpenAI-compatible endpoint at `PROOFLOOP_OPEN_BASE_URL`, model `PROOFLOOP_OPEN_MODEL` (default `llama3.1` only when that base URL is set), with optional `PROOFLOOP_OPEN_API_KEY`. The Gemini key is never sent to the open endpoint. `agent.provider: open` tries the open model first. A failed model call stays a failure.
+
+Each model prompt is one compiled context pack: contract, failure, changed files, constraints, and a truncation report under a token budget. Raw verifier logs stay artifacts.
+
+## Daemon and editor
+
+`proofloopd` binds to `127.0.0.1` and owns runs, locks, approvals, and the decision record. The Next page's project runs, this CLI, and the VS Code view are clients. The extension does not run its own loop.
+
+```bash
+npx proofloopd --root .
+```
+
+It prints a loopback URL (port 38473 unless `--port` is set), a per-launch token, and an opaque project id. Clients send those. A filesystem root in a request body is ignored. The daemon resolves the directory from the session it registered at startup.
+
+`extensions/vscode` contributes a ProofLoop activity-bar view that calls the daemon.
+
+A yaml workflow is implement, then verify, then review. Parallel editors are not supported.
+
+```yaml
+workflow:
+  steps:
+    - implement
+    - verify
+    - review
+  implementer: claude   # or routed
+```
+
+`implementer: claude` shells out to an already-authenticated Claude Code CLI (`claude -p`). If `claude` is not on `PATH`, the run fails instead of inventing a step. The reviewer is a checker that cannot write files. Agents pass the decision record, not transcripts.
+
 ## Model, license, and dependencies
 
 - **License:** [MIT](LICENSE), Copyright 2026 Bradley Haraguchi.

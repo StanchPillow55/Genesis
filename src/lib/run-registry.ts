@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { AgentBackend } from "./agent";
 import { executeCommand } from "./command-choke";
+import type { Critic } from "./critic";
 import type { LoopContract } from "./contract";
 import type { ApprovalRequest } from "./harness";
 import { createRoutedAgentBackend } from "./model-route";
@@ -35,6 +36,8 @@ export async function startLocalRun(options: {
   session: ProjectSession;
   contract: LoopContract;
   backend?: AgentBackend;
+  budgets?: { timeCeilingMs?: number; tokenCeiling?: number };
+  critic?: Critic;
 }): Promise<RunRecord> {
   const contract: LoopContract = structuredClone(options.contract);
   const isolation = options.session.kind === "project" ? await createIsolation(options.session.root) : null;
@@ -66,6 +69,8 @@ export async function startLocalRun(options: {
       policyDecisions: [],
       proof: null,
       error: null,
+      structured: null,
+      decision: null,
     },
     accepted: null,
     discarded: false,
@@ -113,6 +118,9 @@ export async function startLocalRun(options: {
       run.view = view;
     },
     listFiles: isolation ? () => listProjectFiles(isolation.workspaceRoot) : undefined,
+    gitRevision: isolation?.baseRevision ?? null,
+    budgets: options.budgets,
+    critic: options.critic,
   }).catch((error: unknown) => {
     if (error instanceof Error && error.name === "AbortError") {
       if (run.view.status === "running" || run.view.status === "waiting-for-approval") {

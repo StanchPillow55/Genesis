@@ -1,0 +1,51 @@
+{
+  "name": "proofloop",
+  "displayName": "ProofLoop",
+  "description": "A ProofLoop view that talks to proofloopd. It does not run the loop.",
+  "version": "0.1.0",
+  "publisher": "proofloop",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "proofloop",
+          "title": "ProofLoop",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "proofloop": [
+        {
+          "id": "proofloop.runs",
+          "name": "Runs",
+          "type": "tree"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "ProofLoop",
+      "properties": {
+        "proofloop.daemonUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:38473",
+          "description": "proofloopd base URL. The view is only a client of this daemon."
+        },
+        "proofloop.token": {
+          "type": "string",
+          "default": "",
+          "description": "Per-launch token printed by proofloopd."
+        },
+        "proofloop.projectId": {
+          "type": "string",
+          "default": "",
+          "description": "Opaque project id printed by proofloopd."
+        }
+      }
+    }
+  }
+}

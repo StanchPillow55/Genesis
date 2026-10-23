@@ -137,6 +137,8 @@ async function initRepo(): Promise<string> {
     delete: "deny",
     attempts: 2,
     accept: "branch",
+    budgets: { timeCeilingMs: 600_000, tokenCeiling: 100_000 },
+    workflow: null,
   };
   await writeFile(path.join(root, "proofloop.yaml"), serializeProjectConfig(config));
   git(["add", "check.js", "note.txt", "proofloop.yaml"]);

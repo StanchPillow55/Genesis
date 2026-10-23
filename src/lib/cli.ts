@@ -1,13 +1,17 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { createLaunchToken } from "./api-guard";
-import { initProject } from "./project-config";
+import { startDaemon } from "./daemon";
+import { runHeadless } from "./headless-run";
+import { initProject, type AcceptStrategy } from "./project-config";
 import { canonicalizeRoot, createProjectId, SessionError } from "./session";
 
 export type ParsedCli =
   | { command: "open"; root: string }
   | { command: "ui"; root: string }
   | { command: "init"; root: string }
+  | { command: "run"; root: string; goal: string; accept: AcceptStrategy }
+  | { command: "daemon"; root: string; port?: number }
   | { command: "help" };
 
 export type ServerLaunch = {
@@ -29,6 +33,15 @@ proofloop ui --root <dir>
 proofloop init [dir]
   Write proofloop.yaml. Suggestions come from package.json or Python metadata.
   Runtime reads that file and does not detect commands on its own.
+
+proofloop run [--root <dir>] [--accept branch|apply-uncommitted] <goal>
+  Run the loop in a worktree and write .proofloop/proofs/<id>.json.
+  Accept defaults to a proofloop/ branch. The current checkout stays clean
+  unless --accept apply-uncommitted is set. Discard removes a failed worktree.
+
+proofloop daemon --root <dir> [--port <n>]
+  Serve runs, locks, approvals, and the decision record on 127.0.0.1.
+  The same process is what \`proofloopd\` starts.
 `;
 
 export function parseCliArgs(argv: string[]): ParsedCli {
@@ -46,6 +59,12 @@ export function parseCliArgs(argv: string[]): ParsedCli {
   if (command === "init") {
     const root = rest[0] && !rest[0].startsWith("-") ? rest[0] : ".";
     return { command: "init", root };
+  }
+  if (command === "run") {
+    return parseRun(rest);
+  }
+  if (command === "daemon") {
+    return parseDaemon(rest);
   }
   if (command === "ui") {
     const index = rest.indexOf("--root");
@@ -136,6 +155,47 @@ export async function main(argv: string[], io?: Partial<CliIo>): Promise<number>
     runtime.stdout(HELP.trimEnd());
     return 0;
   }
+  if (parsed.command === "run") {
+    try {
+      const outcome = await runHeadless({
+        root: parsed.root,
+        goal: parsed.goal,
+        accept: parsed.accept,
+      });
+      if (outcome.proofFile) runtime.stdout(outcome.proofFile);
+      if (outcome.branch) runtime.stdout(outcome.branch);
+      if (outcome.error) runtime.stderr(outcome.error);
+      runtime.stdout(outcome.status);
+      return outcome.code;
+    } catch (error) {
+      runtime.stderr(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
+  if (parsed.command === "daemon") {
+    try {
+      const daemon = await startDaemon({
+        root: parsed.root,
+        port: parsed.port ?? 38473,
+        token: runtime.env.PROOFLOOP_TOKEN?.trim() || undefined,
+      });
+      runtime.stdout(`proofloopd ${daemon.url}`);
+      runtime.stdout(`project ${daemon.projectId}`);
+      await new Promise<void>((resolve) => {
+        const stop = () => {
+          process.off("SIGINT", stop);
+          process.off("SIGTERM", stop);
+          void daemon.close().finally(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return 0;
+    } catch (error) {
+      runtime.stderr(error instanceof Error ? error.message : String(error));
+      return 1;
+    }
+  }
   if (parsed.command === "init") {
     try {
       const root = canonicalizeRoot(parsed.root);
@@ -179,6 +239,63 @@ export async function main(argv: string[], io?: Partial<CliIo>): Promise<number>
   return await new Promise<number>((resolve) => {
     child.on("exit", (code) => resolve(code ?? 0));
   });
+}
+
+function parseRun(rest: string[]): ParsedCli {
+  let root = ".";
+  let accept: AcceptStrategy = "branch";
+  const goalParts: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === "--root") {
+      root = rest[index + 1] ?? "";
+      index += 1;
+      if (!root || root.startsWith("-")) throw new SessionError("proofloop run needs --root <dir>.");
+      continue;
+    }
+    if (arg === "--accept") {
+      const value = rest[index + 1];
+      index += 1;
+      if (value !== "branch" && value !== "apply-uncommitted") {
+        throw new SessionError("proofloop run --accept must be branch or apply-uncommitted.");
+      }
+      accept = value;
+      continue;
+    }
+    if (arg.startsWith("-")) throw new SessionError(`Unknown flag "${arg}".`);
+    goalParts.push(arg);
+  }
+  const goal = goalParts.join(" ").trim();
+  if (!goal) {
+    throw new SessionError('proofloop run needs a goal. Example: proofloop run --root . "Make the tests pass"');
+  }
+  return { command: "run", root, goal, accept };
+}
+
+function parseDaemon(rest: string[]): ParsedCli {
+  let root = ".";
+  let port: number | undefined;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === "--root") {
+      root = rest[index + 1] ?? "";
+      index += 1;
+      if (!root || root.startsWith("-")) throw new SessionError("proofloop daemon needs --root <dir>.");
+      continue;
+    }
+    if (arg === "--port") {
+      const value = Number(rest[index + 1]);
+      index += 1;
+      if (!Number.isInteger(value) || value < 0 || value > 65535) {
+        throw new SessionError("proofloop daemon --port must be a port number.");
+      }
+      port = value;
+      continue;
+    }
+    if (arg.startsWith("-")) throw new SessionError(`Unknown flag "${arg}".`);
+    root = arg;
+  }
+  return { command: "daemon", root, port };
 }
 
 function portFromEnv(env: NodeJS.ProcessEnv): number | undefined {

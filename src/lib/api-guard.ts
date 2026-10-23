@@ -51,9 +51,13 @@ export function createLaunchToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-export function authorizeRequest(request: Request, projectId: string | null | undefined): GuardSuccess | GuardFailure {
+export function authorizeRequest(
+  request: Request,
+  projectId: string | null | undefined,
+  expectedToken?: string,
+): GuardSuccess | GuardFailure {
   const presented = presentedToken(request);
-  if (!presented || !tokensMatch(presented, launchToken())) {
+  if (!presented || !tokensMatch(presented, expectedToken ?? launchToken())) {
     return { ok: false, status: 401, error: "Missing or invalid launch token." };
   }
   const host = request.headers.get("host");

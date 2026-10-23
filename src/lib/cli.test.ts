@@ -16,6 +16,24 @@ test("open and ui parse a directory", () => {
   assert.throws(() => parseCliArgs(["ui"]), /--root/);
   assert.deepEqual(parseCliArgs(["init"]), { command: "init", root: "." });
   assert.deepEqual(parseCliArgs(["init", "apps/web"]), { command: "init", root: "apps/web" });
+  assert.deepEqual(parseCliArgs(["run", "Make the tests pass"]), {
+    command: "run",
+    root: ".",
+    goal: "Make the tests pass",
+    accept: "branch",
+  });
+  assert.deepEqual(parseCliArgs(["run", "--root", "/tmp/proj", "--accept", "apply-uncommitted", "Fix it"]), {
+    command: "run",
+    root: "/tmp/proj",
+    goal: "Fix it",
+    accept: "apply-uncommitted",
+  });
+  assert.throws(() => parseCliArgs(["run"]), /needs a goal/);
+  assert.deepEqual(parseCliArgs(["daemon", "--root", "/tmp/proj", "--port", "38473"]), {
+    command: "daemon",
+    root: "/tmp/proj",
+    port: 38473,
+  });
   assert.throws(() => parseCliArgs(["serve"]), SessionError);
 });
 

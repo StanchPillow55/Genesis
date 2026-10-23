@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { parseJsonObject, parseProposedStep, type AgentBackend, type AgentContext } from "./agent";
 import { geminiCredentials } from "./gemini";
+import { compileContextPack, DEFAULT_PACK_BUDGET_TOKENS, renderContextPack } from "./run-state";
 
 export const AGENT_SYSTEM = `You are a coding agent inside ProofLoop. You propose one workspace step. You do not decide when the task is done.
 Return ONLY JSON:
@@ -61,20 +62,16 @@ async function generateWithGemini(prompt: string): Promise<string> {
 }
 
 export function renderAgentPrompt(context: AgentContext): string {
-  const files = context.files
-    .map((file) => `----- ${file.path}\n${file.contents}`)
-    .join("\n\n");
-  return [
-    `Goal: ${context.goal}`,
-    `Attempt ${context.attempt} of ${context.maxAttempts}`,
-    `Verifier commands: ${context.contract.verifier.commands
-      .map((command) => (command.type === "shell" ? command.command : command.id))
-      .join(", ")}`,
-    `Policies: modifyTests=${context.contract.policies.modifyTests}, delete=${context.contract.policies.delete}, editSource=${context.contract.policies.editSource}`,
-    context.verifierFailure
-      ? `Previous verifier failure: ${context.verifierFailure}`
-      : "No verifier has failed yet in this run.",
-    "Workspace files:",
-    files || "(empty)",
-  ].join("\n\n");
+  const compiled = context.pack;
+  const pack = compileContextPack({
+    contract: context.contract,
+    failure: compiled?.failure ?? context.verifierFailure,
+    changedFiles: compiled?.changedFiles ?? context.changedFiles ?? [],
+    constraints: compiled?.constraints ?? context.constraints ?? [],
+    files: compiled?.sourceFiles ?? context.files,
+    summaries: compiled?.prerequisiteSummaries,
+    omittedArtifactIds: compiled?.truncation.omittedArtifactIds ?? context.omittedArtifactIds ?? [],
+    budgetTokens: compiled?.truncation.budgetTokens ?? context.packBudgetTokens ?? DEFAULT_PACK_BUDGET_TOKENS,
+  });
+  return renderContextPack(pack);
 }

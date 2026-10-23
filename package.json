@@ -3,7 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "bin": {
-    "proofloop": "./bin/proofloop.mjs"
+    "proofloop": "./bin/proofloop.mjs",
+    "proofloopd": "./bin/proofloopd.mjs"
   },
   "scripts": {
     "proofloop": "tsx src/cli.ts",
