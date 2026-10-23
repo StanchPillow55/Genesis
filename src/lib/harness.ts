@@ -56,7 +56,7 @@ export type Proof = {
 
 export type RunStatus = "idle" | "running" | "waiting-for-approval" | "proved" | "stopped";
 
-export type StopReason = "paused" | "max-attempts" | "crash" | null;
+export type StopReason = "paused" | "max-attempts" | "crash" | "time-ceiling" | "token-ceiling" | null;
 
 export type ApprovalRequest = {
   id: string;

@@ -27,7 +27,7 @@ export type RunState = {
   goal: Fact<string>;
   constraints: Fact<string[]>;
   failures: Fact<string>[];
-  changedFiles: Fact<{ path: string; state: string }[]>;
+  changedFiles: Fact<{ path: string; state: string }[]>[];
   verifierResults: Fact<{ command: string; exitCode: number }[]>[];
   policyDecisions: Fact<{ action: string; decision: string; detail: string }>[];
   proofArtifacts: Fact<string>[];
@@ -36,15 +36,42 @@ export type RunState = {
   phase: ContextPhase;
 };
 
+export const CONTEXT_PACK_VERSION = 1 as const;
+
+export const DEFAULT_PACK_BUDGET_TOKENS = 8_000;
+
+export type TruncationReport = {
+  budgetTokens: number;
+  estimatedTokens: number;
+  droppedFiles: { path: string; estimatedTokens: number; reason: "token-budget" }[];
+  omittedArtifactIds: string[];
+};
+
+/** Versioned pack. This is the only document a model is allowed to see. */
 export type ContextPack = {
+  version: typeof CONTEXT_PACK_VERSION;
   contract: LoopContract;
+  failure: string | null;
   projectState: string;
+  /** Same value as `failure`. Kept so existing pack readers stay valid. */
   currentFailure: string | null;
   changedFiles: string[];
   constraints: string[];
   sourceFiles: ContextFile[];
   prerequisiteSummaries: string[];
   estimatedTokens: number;
+  truncation: TruncationReport;
+};
+
+export type ContextPackInput = {
+  contract: LoopContract;
+  failure: string | null;
+  changedFiles: string[];
+  constraints: string[];
+  files: ContextFile[];
+  summaries?: string[];
+  omittedArtifactIds?: string[];
+  budgetTokens: number;
 };
 
 export type PublicRunState = {
@@ -149,29 +176,80 @@ export function attachProof(state: RunState, proofId: string, at: string): RunSt
   };
 }
 
-export function buildContextPack(state: RunState, files: ContextFile[], budgetTokens: number): ContextPack {
-  const currentFailure = state.failures.at(-1)?.value ?? null;
-  const changed = state.changedFiles.at(-1)?.value.map((file) => file.path) ?? [];
-  const summaries = state.workerSummaries.map((entry) => entry.value);
-  const constraints = state.constraints.value;
+/**
+ * The only path into a model. Contract, failure, changed files, constraints,
+ * and a truncation report under an explicit token budget. Artifact bodies are
+ * not copied in; callers pass their ids so the report can name what was left out.
+ */
+export function compileContextPack(input: ContextPackInput): ContextPack {
+  const failure = input.failure?.trim() ? input.failure.trim() : null;
+  const summaries = input.summaries ?? [];
+  const changed = input.changedFiles;
+  const constraints = input.constraints;
   const sourceFiles: ContextFile[] = [];
-  let tokens = estimate(state.contract.value.goal) + estimate(currentFailure ?? "") + estimate(summaries.join("\n"));
-  for (const file of files) {
+  const droppedFiles: TruncationReport["droppedFiles"] = [];
+  let tokens = estimate(input.contract.goal) + estimate(failure ?? "") + estimate(summaries.join("\n"));
+  for (const file of input.files) {
     const next = estimate(file.path) + estimate(file.contents);
-    if (tokens + next > budgetTokens) break;
+    if (tokens + next > input.budgetTokens) {
+      droppedFiles.push({ path: file.path, estimatedTokens: next, reason: "token-budget" });
+      continue;
+    }
     sourceFiles.push(file);
     tokens += next;
   }
+  const truncation: TruncationReport = {
+    budgetTokens: input.budgetTokens,
+    estimatedTokens: tokens,
+    droppedFiles,
+    omittedArtifactIds: input.omittedArtifactIds ?? [],
+  };
   return {
-    contract: state.contract.value,
+    version: CONTEXT_PACK_VERSION,
+    contract: input.contract,
+    failure,
+    currentFailure: failure,
     projectState: changed.length ? `Changed: ${changed.join(", ")}` : "No files changed yet.",
-    currentFailure,
     changedFiles: changed,
     constraints,
     sourceFiles,
     prerequisiteSummaries: summaries,
     estimatedTokens: tokens,
+    truncation,
   };
+}
+
+export function buildContextPack(state: RunState, files: ContextFile[], budgetTokens: number): ContextPack {
+  return compileContextPack({
+    contract: state.contract.value,
+    failure: state.failures.at(-1)?.value ?? null,
+    changedFiles: state.changedFiles.at(-1)?.value.map((file) => file.path) ?? [],
+    constraints: state.constraints.value,
+    files,
+    summaries: state.workerSummaries.map((entry) => entry.value),
+    omittedArtifactIds: state.artifacts
+      .filter((artifact) => artifact.kind === "verifier-log")
+      .map((artifact) => artifact.id),
+    budgetTokens,
+  });
+}
+
+/** Prompt text for a model. Built only from a compiled pack. */
+export function renderContextPack(pack: ContextPack): string {
+  const files = pack.sourceFiles.map((file) => `----- ${file.path}\n${file.contents}`).join("\n\n");
+  return [
+    `ProofLoop context pack v${pack.version}`,
+    `Goal: ${pack.contract.goal}`,
+    `Attempt budget: ${pack.contract.maxAttempts}`,
+    `Contract: ${JSON.stringify(pack.contract)}`,
+    pack.failure ? `Failure: ${pack.failure}` : "Failure: none",
+    `Changed files: ${pack.changedFiles.join(", ") || "(none)"}`,
+    `Constraints: ${pack.constraints.join("; ") || "(none)"}`,
+    `Summaries: ${pack.prerequisiteSummaries.join(" | ") || "(none)"}`,
+    `Truncation: ${JSON.stringify(pack.truncation)}`,
+    "Files:",
+    files || "(empty)",
+  ].join("\n\n");
 }
 
 export function publicRunState(state: RunState): PublicRunState {

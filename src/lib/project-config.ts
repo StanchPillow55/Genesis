@@ -2,17 +2,31 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 import type { Policy } from "./contract";
+import { parseWorkflow, type Workflow } from "./workflow";
 
 export type AcceptStrategy = "branch" | "apply-uncommitted";
 
+export const DEFAULT_TIME_CEILING_MS = 600_000;
+export const DEFAULT_TOKEN_CEILING = 100_000;
+
+export type RunBudgets = {
+  timeCeilingMs: number;
+  tokenCeiling: number;
+};
+
+export const AGENT_PROVIDERS = ["gemini", "open", "local"] as const;
+export type AgentProviderName = (typeof AGENT_PROVIDERS)[number];
+
 export type ProjectConfig = {
   version: 1;
-  agent: { provider: "gemini" };
+  agent: { provider: AgentProviderName; fallback: AgentProviderName };
   verify: { commands: string[] };
   write: { globs: string[] };
   delete: Policy;
   attempts: number;
   accept: AcceptStrategy;
+  budgets: RunBudgets;
+  workflow: Workflow | null;
 };
 
 const FILE_NAME = "proofloop.yaml";
@@ -43,9 +57,11 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
     throw new Error(`${filename}: version must be 1.`);
   }
   const agent = mapping(record.agent, `${filename}: agent`);
-  if (agent.provider !== "gemini") {
-    throw new Error(`${filename}: agent.provider must be gemini.`);
-  }
+  const provider = parseAgentProvider(agent.provider, `${filename}: agent.provider`);
+  const fallback =
+    agent.fallback == null
+      ? defaultAgentFallback(provider)
+      : parseAgentProvider(agent.fallback, `${filename}: agent.fallback`);
   const verify = mapping(record.verify, `${filename}: verify`);
   const commands = stringList(verify.commands, `${filename}: verify.commands`);
   if (commands.length === 0) {
@@ -58,12 +74,14 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
   }
   return {
     version: 1,
-    agent: { provider: "gemini" },
+    agent: { provider, fallback },
     verify: { commands },
     write: { globs },
     delete: parseDelete(record.delete, filename),
     attempts: parseAttempts(record.attempts, filename),
     accept: parseAccept(record.accept, filename),
+    budgets: parseBudgets(record.budgets, filename),
+    workflow: record.workflow == null ? null : parseWorkflow(record.workflow, `${filename}: workflow`),
   };
 }
 
@@ -76,6 +94,8 @@ export function serializeProjectConfig(config: ProjectConfig): string {
     delete: config.delete,
     attempts: config.attempts,
     accept: config.accept,
+    ...(config.budgets ? { budgets: config.budgets } : {}),
+    ...(config.workflow ? { workflow: config.workflow } : {}),
   });
 }
 
@@ -98,12 +118,14 @@ export function suggestProjectConfig(root: string): { config: ProjectConfig; rea
   return {
     config: {
       version: 1,
-      agent: { provider: "gemini" },
+      agent: { provider: "gemini", fallback: "open" },
       verify: { commands },
       write: { globs: ["**/*"] },
       delete: "require-approval",
       attempts: 4,
       accept: "branch",
+      budgets: { timeCeilingMs: DEFAULT_TIME_CEILING_MS, tokenCeiling: DEFAULT_TOKEN_CEILING },
+      workflow: null,
     },
     reasons,
   };
@@ -143,6 +165,27 @@ function readPythonTest(root: string): string | null {
   return null;
 }
 
+export function defaultAgentFallback(provider: AgentProviderName): AgentProviderName {
+  if (provider === "gemini") return "open";
+  if (provider === "open") return "gemini";
+  return "local";
+}
+
+/** Provider, then fallback, then the local compiler. Duplicates are dropped. */
+export function agentRoute(agent: { provider: AgentProviderName; fallback?: AgentProviderName }): AgentProviderName[] {
+  const fallback = agent.fallback ?? defaultAgentFallback(agent.provider);
+  const order: AgentProviderName[] = [];
+  for (const name of [agent.provider, fallback, "local" as const]) {
+    if (!order.includes(name)) order.push(name);
+  }
+  return order;
+}
+
+function parseAgentProvider(value: unknown, label: string): AgentProviderName {
+  if (value === "gemini" || value === "open" || value === "local") return value;
+  throw new Error(`${label} must be gemini, open, or local.`);
+}
+
 function mapping(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be a mapping.`);
@@ -170,6 +213,25 @@ function parseDelete(value: unknown, filename: string): Policy {
 function parseAttempts(value: unknown, filename: string): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 20) {
     throw new Error(`${filename}: attempts must be a whole number from 1 to 20.`);
+  }
+  return value;
+}
+
+function parseBudgets(value: unknown, filename: string): RunBudgets {
+  if (value == null) {
+    return { timeCeilingMs: DEFAULT_TIME_CEILING_MS, tokenCeiling: DEFAULT_TOKEN_CEILING };
+  }
+  const record = mapping(value, `${filename}: budgets`);
+  return {
+    timeCeilingMs: parseCeiling(record.timeCeilingMs, `${filename}: budgets.timeCeilingMs`, DEFAULT_TIME_CEILING_MS),
+    tokenCeiling: parseCeiling(record.tokenCeiling, `${filename}: budgets.tokenCeiling`, DEFAULT_TOKEN_CEILING),
+  };
+}
+
+function parseCeiling(value: unknown, label: string, fallback: number): number {
+  if (value == null) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${label} must be a non-negative integer.`);
   }
   return value;
 }

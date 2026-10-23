@@ -1,7 +1,11 @@
+import { randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBackend, ProposedAction } from "./agent";
+import { createDeterministicCritic, type Critic, type CriticVerdict } from "./critic";
 import { selectContext } from "./context-select";
+import { createDecisionRecord, type DecisionRecord } from "./decision-record";
+import { DEFAULT_TIME_CEILING_MS, DEFAULT_TOKEN_CEILING } from "./project-config";
 import {
   attachProof,
   buildContextPack,
@@ -53,6 +57,7 @@ export type RunView = {
   proof: Proof | null;
   error: string | null;
   structured: PublicRunState | null;
+  decision: DecisionRecord | null;
 };
 
 export function emptyRunView(contract: LoopContract): RunView {
@@ -71,6 +76,7 @@ export function emptyRunView(contract: LoopContract): RunView {
     proof: null,
     error: null,
     structured: null,
+    decision: null,
   };
 }
 
@@ -90,8 +96,21 @@ export async function runProjectLoop(options: {
   waitApproval: (request: ApprovalRequest) => Promise<"allow" | "deny">;
   onUpdate: (view: RunView) => void;
   listFiles?: () => Promise<{ path: string; contents: string }[]>;
+  critic?: Critic;
+  gitRevision?: string | null;
+  recordId?: string;
+  budgets?: { timeCeilingMs?: number; tokenCeiling?: number };
+  now?: () => number;
 }): Promise<RunView> {
   const { workspace, contract, backend, signal, shouldPause, waitResume, waitApproval, onUpdate } = options;
+  const critic = options.critic ?? createDeterministicCritic();
+  const clock = options.now ?? Date.now;
+  const startedAt = clock();
+  const timeCeilingMs = options.budgets?.timeCeilingMs ?? DEFAULT_TIME_CEILING_MS;
+  const tokenCeiling = options.budgets?.tokenCeiling ?? DEFAULT_TOKEN_CEILING;
+  const recordId = options.recordId ?? `proof_${randomBytes(8).toString("hex")}`;
+  let tokensConsumed = 0;
+  let lastVerdict: CriticVerdict | null = null;
   const view = emptyRunView(contract);
   const at = () => new Date().toISOString();
   let state: RunState = createRunState(contract, at(), [
@@ -109,14 +128,15 @@ export async function runProjectLoop(options: {
   for (let attempt = 1; attempt <= contract.maxAttempts; attempt += 1) {
     if (signal.aborted) throw abortError();
     await holdForPause();
+    const timedOut = stopForBudget("time");
+    if (timedOut) return timedOut;
     view.attempt = attempt;
     publish();
 
     const before = await verify();
     if (!before) return view;
-    if (commandsPassed(before) && filesChanged.size > 0) {
-      return finishProof(attempt, before);
-    }
+    const early = await maybeProve(attempt, before);
+    if (early) return early;
     verifierFailure = state.failures.at(-1)?.value ?? failureText(checksFromReport(before));
     view.checks = checksFromReport(before);
     state = markPhase(state, "use");
@@ -131,6 +151,9 @@ export async function runProjectLoop(options: {
       files: listed,
     });
     const pack = buildContextPack(state, selected, 8_000);
+    tokensConsumed += pack.estimatedTokens;
+    const overTokens = stopForBudget("token");
+    if (overTokens) return overTokens;
     const files = pack.sourceFiles;
     let proposal;
     try {
@@ -139,8 +162,13 @@ export async function runProjectLoop(options: {
         attempt,
         maxAttempts: contract.maxAttempts,
         files,
-        verifierFailure: pack.currentFailure,
+        verifierFailure: pack.failure,
         contract,
+        changedFiles: pack.changedFiles,
+        constraints: pack.constraints,
+        omittedArtifactIds: pack.truncation.omittedArtifactIds,
+        pack,
+        decisionRecord: view.decision ?? undefined,
       });
     } catch (error) {
       view.error = error instanceof Error ? error.message : String(error);
@@ -161,9 +189,8 @@ export async function runProjectLoop(options: {
 
     const after = await verify();
     if (!after) return view;
-    if (commandsPassed(after)) {
-      return finishProof(attempt, after);
-    }
+    const late = await maybeProve(attempt, after);
+    if (late) return late;
     verifierFailure = failureText(view.checks);
     if (attempt === contract.maxAttempts) {
       view.status = "stopped";
@@ -179,7 +206,57 @@ export async function runProjectLoop(options: {
   return view;
 
   function publish() {
+    view.decision = createDecisionRecord({
+      version: 1,
+      id: recordId,
+      goal: contract.goal,
+      gitRevision: options.gitRevision ?? null,
+      verifierResults: state.verifierResults.at(-1)?.value ?? [],
+      policyDecisions: view.policyDecisions.map((entry) => ({ ...entry })),
+      agentId: view.agent?.name ?? backend.name,
+      budgets: {
+        maxAttempts: contract.maxAttempts,
+        attemptCount: view.attempt,
+        timeCeilingMs,
+        elapsedMs: Math.max(0, clock() - startedAt),
+        tokenCeiling,
+        tokensConsumed,
+      },
+      critic: lastVerdict,
+      status: view.status === "proved" ? "proved" : view.status === "running" || view.status === "waiting-for-approval" ? "running" : "stopped",
+      stopReason: view.stopReason,
+    });
     onUpdate(cloneView(view));
+  }
+
+  function stopForBudget(kind: "time" | "token"): RunView | null {
+    const elapsed = Math.max(0, clock() - startedAt);
+    if (kind === "time" && elapsed >= timeCeilingMs) {
+      view.status = "stopped";
+      view.stopReason = "time-ceiling";
+      publish();
+      return view;
+    }
+    if (kind === "token" && tokensConsumed >= tokenCeiling) {
+      view.status = "stopped";
+      view.stopReason = "token-ceiling";
+      publish();
+      return view;
+    }
+    return null;
+  }
+
+  async function maybeProve(attempt: number, report: VerifierReport): Promise<RunView | null> {
+    lastVerdict = await critic.review({
+      goal: contract.goal,
+      diff: view.diff,
+      verifierResults: report.commands.map((entry) => ({ command: entry.command, exitCode: entry.exitCode })),
+    });
+    if (lastVerdict.decision === "accept" && commandsPassed(report) && filesChanged.size > 0) {
+      return finishProof(attempt, report);
+    }
+    publish();
+    return null;
   }
 
   async function verify(): Promise<VerifierReport | null> {
@@ -433,6 +510,7 @@ function cloneView(view: RunView): RunView {
     checks: view.checks.map((entry) => ({ ...entry })),
     policyDecisions: view.policyDecisions.map((entry) => ({ ...entry })),
     structured: view.structured ? { ...view.structured, summaries: [...view.structured.summaries], constraints: [...view.structured.constraints] } : null,
+    decision: view.decision ? structuredClone(view.decision) : null,
     proof: view.proof
       ? {
           ...view.proof,
