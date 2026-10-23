@@ -88,9 +88,10 @@ test("open registers the session and opens the browser url", async () => {
   const lines: string[] = [];
   let spawnedRoot = "";
   let launchedToken = "";
+  let daemonUrl = "";
   const code = await main(["open", root], {
     packageRoot: process.cwd(),
-    env: process.env,
+    env: { ...process.env, PROOFLOOP_DAEMON_URL: "" },
     stdout: (line) => lines.push(line),
     stderr: (line) => lines.push(line),
     open: (url) => opened.push(url),
@@ -98,6 +99,7 @@ test("open registers the session and opens the browser url", async () => {
     spawn: (launch) => {
       spawnedRoot = launch.env.PROOFLOOP_ROOT ?? "";
       launchedToken = launch.env.PROOFLOOP_TOKEN ?? "";
+      daemonUrl = launch.env.PROOFLOOP_DAEMON_URL ?? "";
       const child = fakeChild();
       setTimeout(() => child.emit("exit", 0), 0);
       return child;
@@ -105,6 +107,7 @@ test("open registers the session and opens the browser url", async () => {
   });
   assert.equal(code, 0);
   assert.equal(spawnedRoot, root);
+  assert.match(daemonUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
   assert.deepEqual(opened, ["http://127.0.0.1:38471"]);
   assert.equal(lines.some((line) => line.includes(root)), false);
   assert.ok(launchedToken.length >= 32);

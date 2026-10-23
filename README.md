@@ -72,11 +72,13 @@ With neither Gemini nor an open base URL, the header says **Local compiler**. Th
 
 ## Headless run
 
-`proofloop run` is the same loop as a project session, without a browser. It reads `proofloop.yaml` (that file stays the source of truth), checks out a worktree, and writes `.proofloop/proofs/<id>.json`. The file is the decision record: goal, git revision, verifier results, policy decisions, agent id, and budgets. Budgets are `maxAttempts`, the attempt count, a time ceiling, and a token ceiling. Replay loads that record. It does not rebuild a timeline.
+`proofloop run` is a client of proofloopd. It reads `proofloop.yaml` (that file stays the source of truth) and sends the goal to the daemon. The daemon checks out a worktree, runs the loop, and writes `.proofloop/proofs/<id>.json`. The file is the decision record: goal, git revision, verifier results, policy decisions, agent id, and budgets. Budgets are `maxAttempts`, the attempt count, a time ceiling, and a token ceiling. Replay loads that record. It does not rebuild a timeline.
 
 ```bash
 npx proofloop run --root . "Make the tests pass"
 ```
+
+When `PROOFLOOP_DAEMON_URL` is unset, `proofloop run` starts proofloopd on `127.0.0.1` for that command and closes it when the run finishes. Set the URL, `PROOFLOOP_TOKEN`, and `PROOFLOOP_PROJECT_ID` to attach to a daemon that is already up.
 
 Accept defaults to a `proofloop/...` branch. The checkout you started from stays clean. `--accept apply-uncommitted` is the opt-in that copies the diff back. A run that does not prove discards the worktree.
 
@@ -86,15 +88,16 @@ Each model prompt is one compiled context pack: contract, failure, changed files
 
 ## Daemon and editor
 
-`proofloopd` binds to `127.0.0.1` and owns runs, locks, approvals, and the decision record. The Next page's project runs, this CLI, and the VS Code view are clients. The extension does not run its own loop.
+`proofloopd` binds to `127.0.0.1` and is the only owner of runs, locks, approvals, and the decision record. `proofloop open` starts that daemon, then the Next server, with one per-launch token and one opaque project id. The page talks to Next. Next proxies project runs to the daemon (`PROOFLOOP_DAEMON_URL`). The browser origin stays the Next origin: the daemon only accepts requests whose Origin host matches its own Host. `proofloop run` and the VS Code view use the same HTTP client. They do not host a second loop.
 
 ```bash
+npx proofloop open .
 npx proofloopd --root .
 ```
 
-It prints a loopback URL (port 38473 unless `--port` is set), a per-launch token, and an opaque project id. Clients send those. A filesystem root in a request body is ignored. The daemon resolves the directory from the session it registered at startup.
+`proofloopd` prints a loopback URL (port 38473 unless `--port` is set), a per-launch token, and an opaque project id. Clients send those. A filesystem root in a request body is ignored. The daemon resolves the directory from the session it registered at startup.
 
-`extensions/vscode` contributes a ProofLoop activity-bar view that calls the daemon.
+`extensions/vscode` contributes a ProofLoop activity-bar view that calls the daemon. The signup sample on the page still runs in the browser. A project session does not.
 
 A yaml workflow is implement, then verify, then review. Parallel editors are not supported.
 

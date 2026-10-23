@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { createLaunchToken } from "./api-guard";
-import { startDaemon } from "./daemon";
+import { startDaemon, type DaemonHandle } from "./daemon";
 import { runHeadless } from "./headless-run";
 import { initProject, type AcceptStrategy } from "./project-config";
 import { canonicalizeRoot, createProjectId, SessionError } from "./session";
@@ -25,7 +25,8 @@ export type ServerLaunch = {
 };
 
 const HELP = `proofloop open <dir>
-  Canonicalize <dir>, start the local server, and open the browser.
+  Start proofloopd, then the Next server, and open the browser.
+  The page calls the daemon. It does not host the loop.
 
 proofloop ui --root <dir>
   Same local server, without assuming the shell's current directory.
@@ -35,12 +36,13 @@ proofloop init [dir]
   Runtime reads that file and does not detect commands on its own.
 
 proofloop run [--root <dir>] [--accept branch|apply-uncommitted] <goal>
-  Run the loop in a worktree and write .proofloop/proofs/<id>.json.
-  Accept defaults to a proofloop/ branch. The current checkout stays clean
-  unless --accept apply-uncommitted is set. Discard removes a failed worktree.
+  Ask proofloopd to run the loop and write .proofloop/proofs/<id>.json.
+  Starts a daemon when PROOFLOOP_DAEMON_URL is unset. Accept defaults to a
+  proofloop/ branch. The current checkout stays clean unless --accept
+  apply-uncommitted is set. Discard removes a failed worktree.
 
 proofloop daemon --root <dir> [--port <n>]
-  Serve runs, locks, approvals, and the decision record on 127.0.0.1.
+  Own runs, locks, approvals, and the decision record on 127.0.0.1.
   The same process is what \`proofloopd\` starts.
 `;
 
@@ -157,10 +159,20 @@ export async function main(argv: string[], io?: Partial<CliIo>): Promise<number>
   }
   if (parsed.command === "run") {
     try {
+      const daemonUrl = runtime.env.PROOFLOOP_DAEMON_URL?.trim();
       const outcome = await runHeadless({
         root: parsed.root,
         goal: parsed.goal,
         accept: parsed.accept,
+        ...(daemonUrl
+          ? {
+              daemon: {
+                baseUrl: daemonUrl,
+                token: runtime.env.PROOFLOOP_TOKEN?.trim() ?? "",
+                projectId: runtime.env.PROOFLOOP_PROJECT_ID?.trim() ?? "",
+              },
+            }
+          : {}),
       });
       if (outcome.proofFile) runtime.stdout(outcome.proofFile);
       if (outcome.branch) runtime.stdout(outcome.branch);
@@ -220,24 +232,53 @@ export async function main(argv: string[], io?: Partial<CliIo>): Promise<number>
     runtime.stderr(error instanceof Error ? error.message : String(error));
     return 1;
   }
+  let daemon: DaemonHandle | null = null;
+  try {
+    if (!launch.env.PROOFLOOP_DAEMON_URL?.trim()) {
+      daemon = await startDaemon({
+        root: launch.root,
+        token: launch.env.PROOFLOOP_TOKEN,
+        projectId: launch.projectId,
+        port: 0,
+      });
+      launch = {
+        ...launch,
+        env: { ...launch.env, PROOFLOOP_DAEMON_URL: daemon.url },
+      };
+    }
+  } catch (error) {
+    runtime.stderr(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
   runtime.stdout(`ProofLoop session ${launch.projectId}`);
   runtime.stdout(launch.url);
   const child = runtime.spawn(launch);
-  const stop = () => {
-    if (!child.killed) child.kill("SIGTERM");
+  let closed = false;
+  const shutdown = async () => {
+    if (closed) return;
+    closed = true;
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
+    if (daemon) await daemon.close();
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const onSignal = () => {
+    void shutdown();
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
   try {
     await runtime.wait(launch.url, child);
   } catch (error) {
     runtime.stderr(error instanceof Error ? error.message : String(error));
-    stop();
+    await shutdown();
     return 1;
   }
   runtime.open(launch.url);
   return await new Promise<number>((resolve) => {
-    child.on("exit", (code) => resolve(code ?? 0));
+    child.on("exit", (code) => {
+      void shutdown().finally(() => resolve(code ?? 0));
+    });
   });
 }
 

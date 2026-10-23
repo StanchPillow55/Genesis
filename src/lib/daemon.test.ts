@@ -95,6 +95,26 @@ test("the daemon ignores a body root, locks a second run, and serves the decisio
   }
 });
 
+test("the page API and proofloop run call the daemon instead of hosting a loop", async () => {
+  const files = [
+    "src/app/api/runs/route.ts",
+    "src/app/api/runs/[id]/route.ts",
+    "src/lib/headless-run.ts",
+    "src/lib/cli.ts",
+    "extensions/vscode/extension.js",
+    "extensions/vscode/client.js",
+  ];
+  for (const file of files) {
+    const source = await readFile(path.join(process.cwd(), file), "utf8");
+    assert.equal(/runProjectLoop|startLocalRun|createIsolation|node:vm/.test(source), false, file);
+  }
+  const runs = await readFile(path.join(process.cwd(), "src/app/api/runs/route.ts"), "utf8");
+  const run = await readFile(path.join(process.cwd(), "src/lib/headless-run.ts"), "utf8");
+  assert.match(runs, /createDaemonClient/);
+  assert.match(run, /createDaemonClient/);
+  assert.match(run, /startDaemon/);
+});
+
 test("the VS Code extension is only a client of the daemon", async () => {
   const extension = await readFile(path.join(process.cwd(), "extensions/vscode/extension.js"), "utf8");
   const client = await readFile(path.join(process.cwd(), "extensions/vscode/client.js"), "utf8");

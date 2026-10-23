@@ -1,20 +1,33 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AgentBackend } from "./agent";
 import { authorizeRequest, createLaunchToken } from "./api-guard";
+import { createClaudeCodeBackend } from "./claude-agent";
+import { parseContract, type LoopContract } from "./contract";
+import type { Critic } from "./critic";
+import { hideProofArtifacts, writeProofFile } from "./decision-record";
+import { PROJECT_HEADER } from "./local-api";
+import { createRoutedAgentBackend } from "./model-route";
 import { compileForProject } from "./project-compile";
-import { loadProjectConfig, DEFAULT_TIME_CEILING_MS, DEFAULT_TOKEN_CEILING } from "./project-config";
+import {
+  agentRoute,
+  loadProjectConfig,
+  DEFAULT_TIME_CEILING_MS,
+  DEFAULT_TOKEN_CEILING,
+  type ProjectConfig,
+} from "./project-config";
 import {
   acceptLocalRun,
   decideLocalRun,
   discardLocalRun,
   getLocalRun,
+  pauseLocalRun,
+  resumeLocalRun,
   startLocalRun,
+  stopLocalRun,
   type RunRecord,
 } from "./run-registry";
 import { createProjectId, canonicalizeRoot } from "./session";
 import { getSessionRegistry } from "./session-store";
-import { hideProofArtifacts, writeProofFile } from "./decision-record";
-import { PROJECT_HEADER } from "./local-api";
 
 export type DaemonHandle = {
   url: string;
@@ -33,6 +46,7 @@ export async function startDaemon(options: {
   token?: string;
   projectId?: string;
   backend?: AgentBackend;
+  critic?: Critic;
 }): Promise<DaemonHandle> {
   const host = options.host ?? "127.0.0.1";
   if (!LOOPBACK.has(host)) {
@@ -87,64 +101,88 @@ export async function startDaemon(options: {
     }
     const sessionRoot = auth.session.root;
     const parts = url.pathname.split("/").filter(Boolean);
-    if (req.method === "POST" && parts.length === 2 && parts[0] === "v1" && parts[1] === "runs") {
+    if (parts[0] !== "v1" || parts[1] !== "runs") {
+      send(res, 404, { error: "Unknown daemon route." });
+      return;
+    }
+    if (req.method === "POST" && parts.length === 2) {
       await start(res, body, sessionRoot);
       return;
     }
-    if (parts[0] === "v1" && parts[1] === "runs" && typeof parts[2] === "string") {
-      const runId = decodeURIComponent(parts[2]);
-      if (req.method === "GET" && parts.length === 3) {
-        const run = getLocalRun(projectId, runId);
+    const runId = typeof parts[2] === "string" ? decodeURIComponent(parts[2]) : "";
+    if (!runId) {
+      send(res, 404, { error: "Unknown daemon route." });
+      return;
+    }
+    const action = parts[3];
+    if (req.method === "GET" && parts.length === 3) {
+      const run = getLocalRun(projectId, runId);
+      if (!run) {
+        send(res, 404, { error: "Unknown run." });
+        return;
+      }
+      remember(sessionRoot, runId);
+      send(res, 200, run);
+      return;
+    }
+    if (req.method === "GET" && action === "decision") {
+      const run = getLocalRun(projectId, runId);
+      if (!run?.view.decision) {
+        send(res, 404, { error: "This run has no decision record yet." });
+        return;
+      }
+      remember(sessionRoot, runId);
+      send(res, 200, run.view.decision);
+      return;
+    }
+    if (req.method !== "POST" || parts.length !== 4) {
+      send(res, 404, { error: "Unknown daemon route." });
+      return;
+    }
+    if (action === "approval") {
+      const decision = body.decision;
+      if (decision !== "allow" && decision !== "deny") {
+        send(res, 400, { error: "Approval needs allow or deny." });
+        return;
+      }
+      const run = decideLocalRun(projectId, runId, decision);
+      if (!run) {
+        send(res, 404, { error: "Unknown run." });
+        return;
+      }
+      send(res, 200, run);
+      return;
+    }
+    if (action === "pause" || action === "resume" || action === "stop") {
+      const run =
+        action === "pause"
+          ? pauseLocalRun(projectId, runId)
+          : action === "resume"
+            ? resumeLocalRun(projectId, runId)
+            : stopLocalRun(projectId, runId);
+      if (!run) {
+        send(res, 404, { error: "Unknown run." });
+        return;
+      }
+      remember(sessionRoot, runId);
+      send(res, 200, run);
+      return;
+    }
+    if (action === "accept" || action === "discard") {
+      try {
+        const run =
+          action === "accept" ? await acceptLocalRun(projectId, runId) : await discardLocalRun(projectId, runId);
         if (!run) {
           send(res, 404, { error: "Unknown run." });
           return;
         }
+        remember(sessionRoot, runId);
         send(res, 200, run);
-        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "The run could not be updated.";
+        send(res, 400, { error: message });
       }
-      if (req.method === "GET" && parts[3] === "decision") {
-        const run = getLocalRun(projectId, runId);
-        if (!run?.view.decision) {
-          send(res, 404, { error: "This run has no decision record yet." });
-          return;
-        }
-        send(res, 200, run.view.decision);
-        return;
-      }
-      if (req.method === "POST" && parts[3] === "approval") {
-        const decision = body.decision;
-        if (decision !== "allow" && decision !== "deny") {
-          send(res, 400, { error: "Approval needs allow or deny." });
-          return;
-        }
-        const run = decideLocalRun(projectId, runId, decision);
-        if (!run) {
-          send(res, 404, { error: "Unknown run." });
-          return;
-        }
-        send(res, 200, run);
-        return;
-      }
-      if (req.method === "POST" && parts[3] === "accept") {
-        const run = await acceptLocalRun(projectId, runId);
-        if (!run) {
-          send(res, 404, { error: "Unknown run." });
-          return;
-        }
-        release(runId);
-        send(res, 200, run);
-        return;
-      }
-      if (req.method === "POST" && parts[3] === "discard") {
-        const run = await discardLocalRun(projectId, runId);
-        if (!run) {
-          send(res, 404, { error: "Unknown run." });
-          return;
-        }
-        release(runId);
-        send(res, 200, run);
-        return;
-      }
+      return;
     }
     send(res, 404, { error: "Unknown daemon route." });
   }
@@ -154,15 +192,17 @@ export async function startDaemon(options: {
       send(res, 409, { error: "A run is already active for this project." });
       return;
     }
-    const goal = typeof body.goal === "string" ? body.goal.trim() : "";
-    if (!goal) {
-      send(res, 400, { error: "Write a goal before starting a run." });
+    const config = loadProjectConfig(sessionRoot);
+    let contract: LoopContract;
+    try {
+      contract = contractFrom(body, config);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The run could not read that contract.";
+      send(res, 400, { error: message });
       return;
     }
-    const config = loadProjectConfig(sessionRoot);
-    const compiled = compileForProject({ goal, kind: "project", config, model: null });
-    if (compiled.contract.uncertainty) {
-      send(res, 400, { error: compiled.contract.uncertainty });
+    if (contract.uncertainty) {
+      send(res, 400, { error: contract.uncertainty });
       return;
     }
     const session = getSessionRegistry().resolve(projectId);
@@ -172,8 +212,9 @@ export async function startDaemon(options: {
     }
     const run = await startLocalRun({
       session,
-      contract: compiled.contract,
-      backend: options.backend,
+      contract,
+      backend: options.backend ?? backendFor(config),
+      critic: options.critic,
       budgets: {
         timeCeilingMs: config?.budgets?.timeCeilingMs ?? DEFAULT_TIME_CEILING_MS,
         tokenCeiling: config?.budgets?.tokenCeiling ?? DEFAULT_TOKEN_CEILING,
@@ -201,17 +242,34 @@ export async function startDaemon(options: {
     if (locks.get(projectId) === runId) locks.delete(projectId);
   }
 
+  function remember(sessionRoot: string, runId: string) {
+    const run = getLocalRun(projectId, runId);
+    if (!run) return;
+    const settled = run.view.status !== "running" && run.view.status !== "waiting-for-approval";
+    if (!settled) return;
+    release(runId);
+    if (!run.view.decision) return;
+    try {
+      hideProofArtifacts(sessionRoot);
+      writeProofFile(sessionRoot, run.view.decision);
+    } catch {
+      // The HTTP client can still read the record from the daemon.
+    }
+  }
+
   function watch(sessionRoot: string, runId: string) {
     const started = Date.now();
     const timer = setInterval(() => {
       const run = getLocalRun(projectId, runId);
       if (!run) {
         clearInterval(timer);
+        timers.delete(timer);
         return;
       }
       const settled = run.view.status !== "running" && run.view.status !== "waiting-for-approval";
       if (!settled && Date.now() - started < 30 * 60_000) return;
       clearInterval(timer);
+      timers.delete(timer);
       release(runId);
       if (run.view.decision) {
         try {
@@ -239,6 +297,28 @@ export async function startDaemon(options: {
       });
     },
   };
+}
+
+function contractFrom(body: Record<string, unknown>, config: ProjectConfig | null): LoopContract {
+  let contract: LoopContract;
+  if (body.contract !== undefined) {
+    contract = parseContract(body.contract);
+  } else {
+    const goal = typeof body.goal === "string" ? body.goal.trim() : "";
+    if (!goal) throw new Error("Write a goal before starting a run.");
+    contract = compileForProject({ goal, kind: "project", config, model: null }).contract;
+  }
+  if (body.accept === "branch" || body.accept === "apply-uncommitted") {
+    contract = { ...contract, acceptStrategy: body.accept };
+  }
+  return contract;
+}
+
+function backendFor(config: ProjectConfig | null): AgentBackend {
+  if (config?.workflow?.implementer === "claude") return createClaudeCodeBackend();
+  return createRoutedAgentBackend({
+    order: agentRoute(config?.agent ?? { provider: "gemini", fallback: "open" }),
+  });
 }
 
 function publicRun(run: RunRecord): RunRecord {
