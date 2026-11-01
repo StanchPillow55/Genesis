@@ -74,7 +74,17 @@ export function createGeminiTextClient(): ModelTextClient | null {
         } catch (err) {
           lastError = err;
           const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: string }).message) : "";
-          const isTransient = msg.includes("503") || msg.includes("404") || msg.includes("high demand") || msg.includes("UNAVAILABLE") || msg.includes("AbortError") || msg.includes("timeout");
+          const isTransient =
+            msg.includes("503") ||
+            msg.includes("404") ||
+            msg.includes("429") ||
+            msg.includes("RESOURCE_EXHAUSTED") ||
+            msg.includes("quota") ||
+            msg.includes("rate") ||
+            msg.includes("high demand") ||
+            msg.includes("UNAVAILABLE") ||
+            msg.includes("AbortError") ||
+            msg.includes("timeout");
           if (!isTransient) throw err;
         }
       }

@@ -4,7 +4,8 @@
   "private": true,
   "bin": {
     "proofloop": "./bin/proofloop.mjs",
-    "proofloopd": "./bin/proofloopd.mjs"
+    "proofloopd": "./bin/proofloopd.mjs",
+    "proofloop-mcp": "./bin/proofloop-mcp.mjs"
   },
   "scripts": {
     "proofloop": "tsx src/cli.ts",

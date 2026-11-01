@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor configuration", async () => {
+  const mcpScriptPath = path.resolve(process.cwd(), "src/mcp-server.ts");
+
+  const transport = new StdioClientTransport({
+    command: "node",
+    args: ["--import", "tsx", mcpScriptPath],
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      PROOFLOOP_GATEWAY: "safety-proxy",
+      PROOFLOOP_ALLOWED_ROOTS: "/Users/bradleyharaguchi/proofloop",
+    },
+  });
+
+  const client = new Client({ name: "cursor-client-simulation", version: "1.0.0" }, { capabilities: {} });
+  await client.connect(transport);
+
+  try {
+    // 1. Tool discovery
+    const tools = await client.listTools();
+    assert.ok(tools.tools.length >= 7, "Must discover all 7 ProofLoop IDE tools");
+
+    const toolNames = tools.tools.map((t) => t.name);
+    assert.ok(toolNames.includes("proofloop_start_verification"));
+    assert.ok(toolNames.includes("proofloop_get_task_status"));
+    assert.ok(toolNames.includes("proofloop_get_verifier_results"));
+    assert.ok(toolNames.includes("proofloop_get_policy_decisions"));
+    assert.ok(toolNames.includes("proofloop_cancel_task"));
+    assert.ok(toolNames.includes("proofloop_get_proof_artifact"));
+    assert.ok(toolNames.includes("proofloop_list_tasks"));
+
+    // 2. Call list tasks
+    const listRes = await client.callTool({
+      name: "proofloop_list_tasks",
+      arguments: {},
+    });
+    assert.ok(listRes.content && listRes.content.length > 0);
+    const listData = JSON.parse((listRes.content[0] as { text: string }).text);
+    assert.ok(Array.isArray(listData.tasks));
+  } finally {
+    await client.close();
+  }
+});

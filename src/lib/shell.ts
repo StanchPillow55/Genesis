@@ -3,9 +3,28 @@ import type { CommandResult } from "./verifier";
 
 const OUTPUT_CAP = 16_000;
 
+export const REDACTED_ENV_VARS = new Set([
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "PROOFLOOP_TOKEN",
+  "SIGN_PRIVATE_KEY",
+  "DATABASE_URL",
+]);
+
+export function sanitizeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (REDACTED_ENV_VARS.has(key)) continue;
+    if (value !== undefined) clean[key] = value;
+  }
+  return clean;
+}
+
 export async function runShellCommand(
   command: string,
-  options?: { cwd?: string; timeoutMs?: number },
+  options?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv },
 ): Promise<CommandResult> {
   const trimmed = command.trim();
   if (!trimmed) {
@@ -20,11 +39,12 @@ export async function runShellCommand(
 
   const timeoutMs = options?.timeoutMs ?? 60_000;
   const cwd = options?.cwd ?? process.cwd();
+  const cleanEnv = sanitizeEnvironment(options?.env ?? process.env);
 
   return new Promise((resolve) => {
     const child = spawn("sh", ["-c", trimmed], {
       cwd,
-      env: process.env,
+      env: cleanEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

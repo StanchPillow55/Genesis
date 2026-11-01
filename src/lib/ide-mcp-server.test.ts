@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import path from "node:path";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  createProofLoopMcpServer,
+  validateProjectPath,
+} from "./ide-mcp-server";
+import type { AgentBackend } from "./agent";
+
+test("ProofLoop IDE MCP Server: Tool discovery and schema validation", async () => {
+  const { server } = createProofLoopMcpServer();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  const client = new Client({ name: "test-ide-client", version: "1.0.0" }, { capabilities: {} });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+  try {
+    const tools = await client.listTools();
+    const toolNames = tools.tools.map((t) => t.name).sort();
+
+    assert.deepEqual(toolNames, [
+      "proofloop_cancel_task",
+      "proofloop_get_policy_decisions",
+      "proofloop_get_proof_artifact",
+      "proofloop_get_verifier_results",
+      "proofloop_get_task_status",
+      "proofloop_list_tasks",
+      "proofloop_start_verification",
+    ].sort());
+
+    const startTool = tools.tools.find((t) => t.name === "proofloop_start_verification");
+    assert.ok(startTool);
+    assert.ok(startTool.inputSchema);
+    assert.deepEqual(startTool.inputSchema.required, ["projectPath"]);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("ProofLoop IDE MCP Server: Security boundaries and path authorization", async () => {
+  const allowedRoots = ["/Users/bradleyharaguchi/proofloop"];
+
+  // 1. Directory traversal rejected
+  assert.throws(
+    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/../other", allowedRoots),
+    /Directory traversal detected/,
+  );
+  assert.throws(
+    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/sub/../../etc/passwd", allowedRoots),
+    /Directory traversal detected/,
+  );
+
+  // 2. Paths outside allowed roots rejected
+  assert.throws(
+    () => validateProjectPath("/tmp", allowedRoots),
+    /Unauthorized project path/,
+  );
+  assert.throws(
+    () => validateProjectPath("/Users/bradleyharaguchi/Desktop", allowedRoots),
+    /Unauthorized project path/,
+  );
+
+  // 3. Non-existent path rejected
+  assert.throws(
+    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/nonexistent_dir_12345", allowedRoots),
+    /Not a directory/,
+  );
+});
+
+test("ProofLoop IDE MCP Server: Lifecycle management (start, poll, status, cancel)", async () => {
+  // Create a minimal temporary git repo inside proofloop area
+  const baseDir = "/Users/bradleyharaguchi/proofloop/tmp_test_mcp_" + Date.now();
+  await mkdir(baseDir, { recursive: true });
+
+  try {
+    // Write minimal proofloop.yaml
+    await writeFile(
+      path.join(baseDir, "proofloop.yaml"),
+      `version: 1
+agent:
+  provider: gemini
+goal: "Sample test goal"
+attempts: 2
+delete: deny
+accept: branch
+verify:
+  commands:
+    - "echo 'verifier check'"
+write:
+  globs:
+    - "**/*"
+`,
+    );
+
+    // Initialize git
+    const { execSync } = await import("node:child_process");
+    execSync("git init -b main", { cwd: baseDir });
+    execSync("git config user.name 'Test' && git config user.email 'test@example.com'", { cwd: baseDir });
+    execSync("git add . && git commit -m 'initial'", { cwd: baseDir });
+
+    const mockBackend: AgentBackend = {
+      name: "test-mock-backend",
+      async proposeStep() {
+        return {
+          rationale: "Mock proposal for test",
+          summary: "Mock summary",
+          actions: [],
+        };
+      },
+    };
+
+    const { server } = createProofLoopMcpServer({
+      allowedRoots: ["/Users/bradleyharaguchi/proofloop"],
+      mockBackend,
+      autoAccept: false,
+    });
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test-ide-client", version: "1.0.0" }, { capabilities: {} });
+    await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+    try {
+      // 1. Start verification task
+      const startRes = await client.callTool({
+        name: "proofloop_start_verification",
+        arguments: {
+          projectPath: baseDir,
+          agentBackend: "mock",
+          waitForCompletion: false,
+        },
+      });
+
+      assert.ok(startRes.content && startRes.content.length > 0);
+      const startData = JSON.parse((startRes.content[0] as { text: string }).text);
+      assert.ok(startData.taskId, "taskId must be returned");
+      const taskId = startData.taskId;
+
+      // 2. Poll task status
+      const statusRes = await client.callTool({
+        name: "proofloop_get_task_status",
+        arguments: { taskId },
+      });
+      const statusData = JSON.parse((statusRes.content[0] as { text: string }).text);
+      assert.equal(statusData.taskId, taskId);
+      assert.ok(["running", "proved", "stopped"].includes(statusData.status));
+
+      // 3. List tasks
+      const listRes = await client.callTool({
+        name: "proofloop_list_tasks",
+        arguments: {},
+      });
+      const listData = JSON.parse((listRes.content[0] as { text: string }).text);
+      assert.ok(Array.isArray(listData.tasks));
+      assert.ok(listData.tasks.some((t: any) => t.taskId === taskId));
+
+      // 4. Query verifier results
+      const verifierRes = await client.callTool({
+        name: "proofloop_get_verifier_results",
+        arguments: { taskId },
+      });
+      const verifierData = JSON.parse((verifierRes.content[0] as { text: string }).text);
+      assert.equal(verifierData.taskId, taskId);
+      assert.ok(Array.isArray(verifierData.checks));
+
+      // 5. Query policy decisions
+      const policyRes = await client.callTool({
+        name: "proofloop_get_policy_decisions",
+        arguments: { taskId },
+      });
+      const policyData = JSON.parse((policyRes.content[0] as { text: string }).text);
+      assert.equal(policyData.taskId, taskId);
+      assert.ok(typeof policyData.summary.total === "number");
+
+      // 6. Cancel task
+      const cancelRes = await client.callTool({
+        name: "proofloop_cancel_task",
+        arguments: { taskId },
+      });
+      const cancelData = JSON.parse((cancelRes.content[0] as { text: string }).text);
+      assert.equal(cancelData.taskId, taskId);
+      assert.equal(cancelData.status, "stopped");
+      assert.equal(cancelData.discarded, true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  } finally {
+    await rm(baseDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test("ProofLoop IDE MCP Server: Invalid parameters and error reporting", async () => {
+  const { server } = createProofLoopMcpServer();
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-ide-client", version: "1.0.0" }, { capabilities: {} });
+  await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
+
+  try {
+    // 1. Missing projectPath
+    await assert.rejects(
+      async () => client.callTool({ name: "proofloop_start_verification", arguments: {} }),
+      /projectPath is required/,
+    );
+
+    // 2. Invalid taskId on status query
+    await assert.rejects(
+      async () => client.callTool({ name: "proofloop_get_task_status", arguments: { taskId: "nonexistent_task_id" } }),
+      /Unknown taskId/,
+    );
+
+    // 3. Unknown tool call
+    await assert.rejects(
+      async () => client.callTool({ name: "unknown_tool", arguments: {} }),
+      /Unknown tool/,
+    );
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});

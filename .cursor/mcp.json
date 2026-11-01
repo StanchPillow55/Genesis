@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "proofloop": {
+      "command": "node",
+      "args": [
+        "--import",
+        "tsx",
+        "/Users/bradleyharaguchi/proofloop/proof-loop/src/mcp-server.ts"
+      ],
+      "env": {
+        "PROOFLOOP_GATEWAY": "safety-proxy",
+        "PROOFLOOP_ALLOWED_ROOTS": "/Users/bradleyharaguchi/proofloop"
+      }
+    }
+  }
+}

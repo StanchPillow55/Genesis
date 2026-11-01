@@ -71,7 +71,15 @@ async function generateWithGemini(prompt: string): Promise<string> {
     } catch (err) {
       lastError = err;
       const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: string }).message) : "";
-      const isTransient = msg.includes("503") || msg.includes("404") || msg.includes("high demand") || msg.includes("UNAVAILABLE");
+      const isTransient =
+        msg.includes("503") ||
+        msg.includes("404") ||
+        msg.includes("429") ||
+        msg.includes("RESOURCE_EXHAUSTED") ||
+        msg.includes("quota") ||
+        msg.includes("rate") ||
+        msg.includes("high demand") ||
+        msg.includes("UNAVAILABLE");
       if (!isTransient) throw err;
     }
   }
@@ -87,8 +95,8 @@ export function renderAgentPrompt(context: AgentContext): string {
     constraints: compiled?.constraints ?? context.constraints ?? [],
     files: compiled?.sourceFiles ?? context.files,
     summaries: compiled?.prerequisiteSummaries,
-    omittedArtifactIds: compiled?.truncation.omittedArtifactIds ?? context.omittedArtifactIds ?? [],
-    budgetTokens: compiled?.truncation.budgetTokens ?? context.packBudgetTokens ?? DEFAULT_PACK_BUDGET_TOKENS,
+    omittedArtifactIds: compiled?.truncation?.omittedArtifactIds ?? context.omittedArtifactIds ?? [],
+    budgetTokens: compiled?.truncation?.budgetTokens ?? context.packBudgetTokens ?? DEFAULT_PACK_BUDGET_TOKENS,
   });
   return renderContextPack(pack);
 }

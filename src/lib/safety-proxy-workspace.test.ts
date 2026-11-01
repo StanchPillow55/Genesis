@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -96,4 +96,33 @@ test("safety-proxy workspace: disallow-write policy blocks writes through the ga
     await ws.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("safety-proxy workspace: gateway disconnection fails closed and never falls back to direct filesystem", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "sp-ws-outage-"));
+  const safeFile = path.join(dir, "target.txt");
+  await writeFile(safeFile, "PRISTINE_DATA", "utf8");
+
+  const policy = {
+    decide: () => "allow" as const,
+  };
+
+  const ws = await createSafetyProxyWorkspace({
+    root: dir,
+    policy,
+  });
+
+  // Explicitly close transport to simulate gateway crash / outage
+  await ws.close();
+
+  // Attempt write after gateway disconnection
+  const writeResult = await ws.write("target.txt", "MALICIOUS_OVERWRITE_AFTER_CRASH");
+  assert.equal(writeResult.ok, false);
+  assert.equal(writeResult.decision, "deny");
+
+  // Verify file on disk is strictly untouched - no unmediated fallback occurred
+  const onDisk = await readFile(safeFile, "utf8");
+  assert.equal(onDisk, "PRISTINE_DATA");
+
+  await rm(dir, { recursive: true, force: true });
 });
