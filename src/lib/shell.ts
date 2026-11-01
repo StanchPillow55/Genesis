@@ -34,8 +34,10 @@ export function sanitizeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJ
 
 export type SandboxOptions = {
   enabled?: boolean;
+  required?: boolean;
   allowNetwork?: boolean;
   writablePaths?: string[];
+  deniedReadPaths?: string[];
 };
 
 export function isSandboxAvailable(): boolean {
@@ -49,6 +51,7 @@ export function buildSeatbeltProfile(options: {
   cwd: string;
   allowNetwork?: boolean;
   writablePaths?: string[];
+  deniedReadPaths?: string[];
 }): string {
   const allowNetwork = options.allowNetwork ?? false;
   let canonicalCwd: string;
@@ -66,6 +69,30 @@ export function buildSeatbeltProfile(options: {
     canonicalHome = homeDir;
   }
 
+  const defaultDeniedReadPaths = [
+    path.join(canonicalHome, ".ssh"),
+    path.join(canonicalHome, ".aws"),
+    path.join(canonicalHome, ".gemini"),
+    path.join(canonicalHome, ".gnupg"),
+    path.join(canonicalHome, ".config", "gh"),
+    path.join(canonicalHome, ".netrc"),
+  ];
+
+  const allDeniedReadPaths = [
+    ...defaultDeniedReadPaths,
+    ...(options.deniedReadPaths ?? []),
+  ].map((p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  });
+
+  const deniedReadSubpaths = allDeniedReadPaths
+    .map((p) => `(subpath "${p}")`)
+    .join("\n  ");
+
   const extraSubpaths = (options.writablePaths ?? [])
     .map((p) => {
       try {
@@ -80,6 +107,9 @@ export function buildSeatbeltProfile(options: {
   return `(version 1)
 (allow default)
 ${allowNetwork ? "" : "(deny network*)"}
+(deny file-read*
+  ${deniedReadSubpaths}
+)
 (deny file-write* (subpath "${canonicalHome}"))
 (allow file-write*
   (subpath "${canonicalCwd}")
@@ -98,6 +128,7 @@ export async function runShellCommand(
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
     sandbox?: boolean | SandboxOptions;
+    signal?: AbortSignal;
   },
 ): Promise<CommandResult> {
   const trimmed = command.trim();
@@ -111,30 +142,59 @@ export async function runShellCommand(
     };
   }
 
+  if (options?.signal?.aborted) {
+    return {
+      command: trimmed,
+      exitCode: 130,
+      stdout: "",
+      stderr: "Verifier command was aborted before execution.",
+      timedOut: false,
+    };
+  }
+
   const timeoutMs = options?.timeoutMs ?? 60_000;
   const cwd = options?.cwd ?? process.cwd();
   const cleanEnv = sanitizeEnvironment(options?.env ?? process.env);
 
   // Determine sandboxing
   let useSandbox = false;
+  let sandboxRequired = false;
   let allowNetwork = false;
   let writablePaths: string[] = [];
+  let deniedReadPaths: string[] = [];
+
+  if (process.env.PROOFLOOP_SANDBOX === "required" || process.env.PROOFLOOP_SANDBOX === "strict") {
+    sandboxRequired = true;
+  }
 
   if (options?.sandbox !== false) {
     if (typeof options?.sandbox === "object") {
       useSandbox = options.sandbox.enabled ?? isSandboxAvailable();
+      sandboxRequired = options.sandbox.required ?? sandboxRequired;
       allowNetwork = options.sandbox.allowNetwork ?? false;
       writablePaths = options.sandbox.writablePaths ?? [];
+      deniedReadPaths = options.sandbox.deniedReadPaths ?? [];
     } else {
       useSandbox = isSandboxAvailable();
     }
+  }
+
+  if (sandboxRequired && !isSandboxAvailable()) {
+    return {
+      command: trimmed,
+      exitCode: 126,
+      stdout: "",
+      stderr:
+        "Execution refused: OS-level sandbox containment is strictly required, but no compatible sandbox provider is available in this environment.",
+      timedOut: false,
+    };
   }
 
   let executable = "sh";
   let args = ["-c", trimmed];
 
   if (useSandbox && process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) {
-    const profile = buildSeatbeltProfile({ cwd, allowNetwork, writablePaths });
+    const profile = buildSeatbeltProfile({ cwd, allowNetwork, writablePaths, deniedReadPaths });
     executable = "/usr/bin/sandbox-exec";
     args = ["-p", profile, "sh", "-c", trimmed];
   }
@@ -182,6 +242,22 @@ export async function runShellCommand(
       timedOut = true;
       killProcessGroup();
     }, timeoutMs);
+
+    if (options?.signal) {
+      options.signal.addEventListener(
+        "abort",
+        () => {
+          finish({
+            command: trimmed,
+            exitCode: 130,
+            stdout,
+            stderr: clip(stderr ? `${stderr}\nCommand aborted by caller signal.` : "Command aborted by caller signal."),
+            timedOut: false,
+          });
+        },
+        { once: true },
+      );
+    }
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout = clip(stdout + chunk.toString("utf8"));

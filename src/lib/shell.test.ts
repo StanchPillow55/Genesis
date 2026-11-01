@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { isSandboxAvailable, runShellCommand, sanitizeEnvironment } from "./shell";
 
-test("sanitizeEnvironment redacts sensitive credentials and tokens", () => {
+test("sanitizeEnvironment redacts sensitive credentials, tokens, and library injection variables", () => {
   const dirty = {
     PATH: "/bin:/usr/bin",
     GEMINI_API_KEY: "secret-gemini-key",
@@ -56,7 +56,6 @@ test("runShellCommand does not leak sensitive environment variables to verifier 
 test("runShellCommand under sandbox blocks unauthorized network egress", async () => {
   if (!isSandboxAvailable()) return;
 
-  // Running a network probe in sandbox mode should fail
   const res = await runShellCommand("nc -z -w 1 8.8.8.8 53", {
     sandbox: { allowNetwork: false },
     timeoutMs: 5000,
@@ -72,7 +71,6 @@ test("runShellCommand under sandbox prevents write escapes outside cwd", async (
   mkdirSync(testDir, { recursive: true });
 
   try {
-    // Attempt to write outside cwd to another directory in $HOME
     const isolatedCwd = path.join(os.tmpdir(), "proofloop_wt_test_" + Date.now());
     mkdirSync(isolatedCwd, { recursive: true });
 
@@ -92,9 +90,135 @@ test("runShellCommand under sandbox prevents write escapes outside cwd", async (
   }
 });
 
+test("runShellCommand under sandbox prevents unauthorized reads of private credential files", async () => {
+  if (!isSandboxAvailable()) return;
+
+  const privateDir = path.join(os.homedir(), ".proofloop_private_cred_test_" + Date.now());
+  const secretFile = path.join(privateDir, "id_rsa");
+  mkdirSync(privateDir, { recursive: true });
+  writeFileSync(secretFile, "PRIVATE_KEY_CONTENT", { mode: 0o600 });
+
+  const isolatedCwd = path.join(os.tmpdir(), "proofloop_wt_test_" + Date.now());
+  mkdirSync(isolatedCwd, { recursive: true });
+
+  try {
+    const res = await runShellCommand(`cat "${secretFile}"`, {
+      cwd: isolatedCwd,
+      sandbox: {
+        deniedReadPaths: [privateDir],
+      },
+    });
+    assert.notEqual(res.exitCode, 0, "Reading private file must fail under sandbox");
+    assert.match(res.stderr + res.stdout, /Operation not permitted|Permission denied/);
+  } finally {
+    rmSync(isolatedCwd, { recursive: true, force: true });
+    rmSync(privateDir, { recursive: true, force: true });
+  }
+});
+
+test("runShellCommand under sandbox blocks symlink read traversal escape", async () => {
+  if (!isSandboxAvailable()) return;
+
+  const privateDir = path.join(os.homedir(), ".proofloop_symlink_read_test_" + Date.now());
+  const secretFile = path.join(privateDir, "secret_token.txt");
+  mkdirSync(privateDir, { recursive: true });
+  writeFileSync(secretFile, "SECRET_TOKEN_VALUE");
+
+  const isolatedCwd = path.join(os.tmpdir(), "proofloop_wt_test_" + Date.now());
+  mkdirSync(isolatedCwd, { recursive: true });
+  const symlinkPath = path.join(isolatedCwd, "escaped_token_link.txt");
+  symlinkSync(secretFile, symlinkPath);
+
+  try {
+    const res = await runShellCommand(`cat "${symlinkPath}"`, {
+      cwd: isolatedCwd,
+      sandbox: {
+        deniedReadPaths: [privateDir],
+      },
+    });
+    assert.notEqual(res.exitCode, 0, "Reading through symlink must be blocked by kernel seatbelt");
+    assert.match(res.stderr + res.stdout, /Operation not permitted|Permission denied/);
+  } finally {
+    rmSync(isolatedCwd, { recursive: true, force: true });
+    rmSync(privateDir, { recursive: true, force: true });
+  }
+});
+
+test("runShellCommand under sandbox blocks symlink write traversal escape", async () => {
+  if (!isSandboxAvailable()) return;
+
+  const forbiddenDir = path.join(os.homedir(), ".proofloop_symlink_write_test_" + Date.now());
+  const forbiddenFile = path.join(forbiddenDir, "target.txt");
+  mkdirSync(forbiddenDir, { recursive: true });
+  writeFileSync(forbiddenFile, "ORIGINAL");
+
+  const isolatedCwd = path.join(os.tmpdir(), "proofloop_wt_test_" + Date.now());
+  mkdirSync(isolatedCwd, { recursive: true });
+  const symlinkPath = path.join(isolatedCwd, "write_link.txt");
+  symlinkSync(forbiddenFile, symlinkPath);
+
+  try {
+    const res = await runShellCommand(`echo "HACKED" > "${symlinkPath}"`, {
+      cwd: isolatedCwd,
+      sandbox: true,
+    });
+    assert.notEqual(res.exitCode, 0, "Writing through symlink outside cwd must be blocked");
+    assert.match(res.stderr + res.stdout, /Operation not permitted|Permission denied/);
+    assert.equal(readFileSync(forbiddenFile, "utf8").trim(), "ORIGINAL");
+  } finally {
+    rmSync(isolatedCwd, { recursive: true, force: true });
+    rmSync(forbiddenDir, { recursive: true, force: true });
+  }
+});
+
+test("runShellCommand refuses execution when sandbox is required but unavailable", async () => {
+  const origSandboxEnv = process.env.PROOFLOOP_SANDBOX;
+  try {
+    process.env.PROOFLOOP_SANDBOX = "none";
+    const res = await runShellCommand("echo 'should not run'", {
+      sandbox: { required: true },
+    });
+    assert.equal(res.exitCode, 126);
+    assert.match(res.stderr, /Execution refused: OS-level sandbox containment is strictly required/);
+  } finally {
+    process.env.PROOFLOOP_SANDBOX = origSandboxEnv;
+  }
+});
+
+test("runShellCommand cleanly aborts and kills child process group upon signal", async () => {
+  const ac = new AbortController();
+  const startTime = Date.now();
+
+  const promise = runShellCommand("sh -c 'sleep 10'", {
+    signal: ac.signal,
+    timeoutMs: 30_000,
+    sandbox: false,
+  });
+
+  setTimeout(() => ac.abort(), 200);
+  const res = await promise;
+  const duration = Date.now() - startTime;
+
+  assert.equal(res.exitCode, 130);
+  assert.match(res.stderr, /Command aborted by caller signal/);
+  assert.ok(duration < 2000, `Process group should be aborted promptly, took ${duration}ms`);
+});
+
+test("runShellCommand handles CPU exhaustion (infinite loop) by terminating process group at timeout", async () => {
+  const startTime = Date.now();
+  const res = await runShellCommand("while true; do :; done", {
+    timeoutMs: 500,
+    sandbox: true,
+  });
+  const duration = Date.now() - startTime;
+
+  assert.equal(res.timedOut, true);
+  assert.equal(res.exitCode, 124);
+  assert.ok(duration < 2500, `Infinite loop should be killed at timeout, took ${duration}ms`);
+});
+
 test("runShellCommand terminates entire child process group on timeout", async () => {
   const startTime = Date.now();
-  // Spawns a background sleep inside a subshell
   const res = await runShellCommand("sh -c 'sleep 10'", {
     timeoutMs: 500,
     sandbox: false,

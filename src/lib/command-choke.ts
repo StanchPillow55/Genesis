@@ -11,7 +11,12 @@ export type { SandboxOptions };
  */
 export function executeCommand(
   command: string,
-  options?: { cwd?: string; timeoutMs?: number; sandbox?: boolean | SandboxOptions },
+  options?: {
+    cwd?: string;
+    timeoutMs?: number;
+    sandbox?: boolean | SandboxOptions;
+    signal?: AbortSignal;
+  },
 ): Promise<CommandResult> {
   return runShellCommand(command, options);
 }
