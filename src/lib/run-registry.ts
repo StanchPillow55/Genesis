@@ -9,8 +9,9 @@ import { agentRoute, loadProjectConfig } from "./project-config";
 import { listProjectFiles, runProjectLoop, type RunView } from "./project-run";
 import { loadSeedProject } from "./sample-project";
 import type { ProjectSession } from "./session";
-import { policyFromContract, createMemoryWorkspace } from "./workspace";
+import { policyFromContract, createMemoryWorkspace, type Workspace } from "./workspace";
 import { createFsWorkspace } from "./workspace-fs";
+import { createSafetyProxyWorkspace } from "./safety-proxy-workspace";
 import { acceptIsolation, createIsolation, discardIsolation, type Isolation } from "./worktree";
 
 export type RunRecord = {
@@ -24,6 +25,7 @@ export type RunRecord = {
 type LiveRun = RunRecord & {
   contract: LoopContract;
   isolation: Isolation | null;
+  workspace: Workspace | null;
   abort: AbortController;
   paused: boolean;
   resumeWait: (() => void) | null;
@@ -41,11 +43,22 @@ export async function startLocalRun(options: {
 }): Promise<RunRecord> {
   const contract: LoopContract = structuredClone(options.contract);
   const isolation = options.session.kind === "project" ? await createIsolation(options.session.root) : null;
+  const config = options.session.kind === "project" ? loadProjectConfig(options.session.root) : null;
+  const useSafetyProxy =
+    process.env.PROOFLOOP_GATEWAY === "safety-proxy" ||
+    config?.gateway === "safety-proxy" ||
+    (options as { gateway?: string }).gateway === "safety-proxy";
+
   const workspace = isolation
-    ? createFsWorkspace({
-        root: isolation.workspaceRoot,
-        policy: policyFromContract(contract),
-      })
+    ? useSafetyProxy
+      ? await createSafetyProxyWorkspace({
+          root: isolation.workspaceRoot,
+          policy: policyFromContract(contract),
+        })
+      : createFsWorkspace({
+          root: isolation.workspaceRoot,
+          policy: policyFromContract(contract),
+        })
     : createMemoryWorkspace({
         files: sampleFiles(),
         policy: policyFromContract(contract),
@@ -76,6 +89,7 @@ export async function startLocalRun(options: {
     discarded: false,
     contract,
     isolation,
+    workspace,
     abort,
     paused: false,
     resumeWait: null,
@@ -190,13 +204,18 @@ export async function acceptLocalRun(projectId: string, runId: string): Promise<
   if (!run.isolation) {
     throw new Error("This sample run stays in memory. There is no worktree to accept.");
   }
-  if (run.accepted || run.discarded) return publicRun(run);
-  const result = await acceptIsolation(run.isolation, {
-    strategy: run.contract.acceptStrategy ?? "branch",
-    slug: run.contract.goal,
-  });
-  run.isolation = null;
-  run.accepted = result;
+  if (run.isolation) {
+    if ((run.workspace as { close?: () => Promise<void> })?.close) {
+      await (run.workspace as { close: () => Promise<void> }).close().catch(() => {});
+    }
+    const result = await acceptIsolation(run.isolation, {
+      strategy: run.contract.acceptStrategy ?? "branch",
+      slug: run.contract.goal,
+    });
+    run.isolation = null;
+    run.accepted = result;
+    return publicRun(run);
+  }
   return publicRun(run);
 }
 
@@ -206,6 +225,9 @@ export async function discardLocalRun(projectId: string, runId: string): Promise
   if (run.view.status === "running" || run.view.status === "waiting-for-approval") {
     run.abort.abort();
     run.view = { ...run.view, status: "stopped", stopReason: null, approval: null };
+  }
+  if ((run.workspace as { close?: () => Promise<void> })?.close) {
+    await (run.workspace as { close: () => Promise<void> }).close().catch(() => {});
   }
   if (run.isolation) {
     await discardIsolation(run.isolation);

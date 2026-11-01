@@ -27,6 +27,7 @@ export type ProjectConfig = {
   accept: AcceptStrategy;
   budgets: RunBudgets;
   workflow: Workflow | null;
+  gateway?: "safety-proxy" | "none";
 };
 
 const FILE_NAME = "proofloop.yaml";
@@ -82,6 +83,9 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
     accept: parseAccept(record.accept, filename),
     budgets: parseBudgets(record.budgets, filename),
     workflow: record.workflow == null ? null : parseWorkflow(record.workflow, `${filename}: workflow`),
+    ...(record.gateway === "safety-proxy" || record.gateway === "none"
+      ? { gateway: record.gateway as "safety-proxy" | "none" }
+      : {}),
   };
 }
 

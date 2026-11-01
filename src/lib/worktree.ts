@@ -150,16 +150,16 @@ async function commitWorktree(isolation: Isolation, branch: string): Promise<voi
   if (existing.code === 0) {
     throw new Error(`Branch ${branch} already exists.`);
   }
+  for (const name of ["node_modules", ".venv", "venv"]) {
+    try {
+      await rm(path.join(isolation.workspaceRoot, name), { recursive: true, force: true });
+    } catch {}
+  }
   const added = await runGit([
     "-C",
     isolation.worktreeRoot,
     "add",
     "-A",
-    "--",
-    ".",
-    ":!node_modules",
-    ":!.venv",
-    ":!venv",
   ]);
   if (added.code !== 0) {
     throw new Error(added.stderr.trim() || "git add failed in the worktree.");
@@ -181,16 +181,16 @@ async function commitWorktree(isolation: Isolation, branch: string): Promise<voi
 }
 
 async function applyWorktreeDiff(isolation: Isolation): Promise<void> {
+  for (const name of ["node_modules", ".venv", "venv"]) {
+    try {
+      await rm(path.join(isolation.workspaceRoot, name), { recursive: true, force: true });
+    } catch {}
+  }
   const added = await runGit([
     "-C",
     isolation.worktreeRoot,
     "add",
     "-A",
-    "--",
-    ".",
-    ":!node_modules",
-    ":!.venv",
-    ":!venv",
   ]);
   if (added.code !== 0) {
     throw new Error(added.stderr.trim() || "git add failed in the worktree.");
@@ -245,6 +245,16 @@ async function linkDependencies(source: string, workspace: string): Promise<void
     } catch {
       await symlink(from, to, "dir");
     }
+  }
+
+  const configSource = path.join(source, "proofloop.yaml");
+  const configDest = path.join(workspace, "proofloop.yaml");
+  try {
+    await stat(configDest);
+  } catch {
+    try {
+      await cp(configSource, configDest);
+    } catch {}
   }
 }
 

@@ -20,6 +20,7 @@ Rules:
 - actions may only write a whole file or delete a file. No shell commands.
 - Do not paste raw command logs into the summary.
 - paths stay inside the workspace. No absolute paths and no "..".
+- Make minimal, surgical edits to existing files. DO NOT rewrite unaffected files or change public APIs and signatures. Usually only 1 file needs modification.
 - Prefer the smallest change that could make the verifier commands exit 0.
 - Do not claim the task is finished.
 - Do not wrap the JSON in markdown.`;
@@ -46,19 +47,35 @@ async function generateWithGemini(prompt: string): Promise<string> {
     throw new Error("No Gemini API key is set. A live model did not run.");
   }
   const ai = new GoogleGenAI({ apiKey: credentials.apiKey });
-  const response = await ai.models.generateContent({
-    model: credentials.model,
-    contents: prompt,
-    config: {
-      systemInstruction: AGENT_SYSTEM,
-      responseMimeType: "application/json",
-      temperature: 0,
-    },
-  });
-  if (!response.text?.trim()) {
-    throw new Error("The model returned an empty step.");
+  const modelsToTry = [
+    credentials.model,
+    ...(credentials.model !== "gemini-3.5-flash" ? ["gemini-3.5-flash"] : []),
+    ...(credentials.model !== "gemini-3.8-flash" ? ["gemini-3.8-flash"] : []),
+  ];
+  let lastError: unknown;
+  for (const model of modelsToTry) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction: AGENT_SYSTEM,
+          responseMimeType: "application/json",
+          temperature: 0,
+          abortSignal: AbortSignal.timeout(45_000),
+        },
+      });
+      if (response.text?.trim()) {
+        return response.text;
+      }
+    } catch (err) {
+      lastError = err;
+      const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: string }).message) : "";
+      const isTransient = msg.includes("503") || msg.includes("404") || msg.includes("high demand") || msg.includes("UNAVAILABLE");
+      if (!isTransient) throw err;
+    }
   }
-  return response.text;
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 export function renderAgentPrompt(context: AgentContext): string {

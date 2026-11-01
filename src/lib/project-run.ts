@@ -34,7 +34,7 @@ import { verifySignup } from "./verifier";
 import { verifyWithWorkspace } from "./verify-run";
 import type { Workspace } from "./workspace";
 
-const SKIP = new Set(["node_modules", ".git", ".next", ".venv", "venv", "coverage", "dist"]);
+const SKIP = new Set(["node_modules", ".git", ".next", ".venv", "venv", "coverage", "dist", ".github", "docs"]);
 
 export type PolicyDecisionRecord = {
   action: string;
@@ -83,7 +83,7 @@ export function emptyRunView(contract: LoopContract): RunView {
 export async function listProjectFiles(root: string): Promise<{ path: string; contents: string }[]> {
   const files: { path: string; contents: string }[] = [];
   await walk(root, "", files);
-  return files.slice(0, 40);
+  return files;
 }
 
 export async function runProjectLoop(options: {
@@ -499,10 +499,10 @@ async function filesFromWorkspace(workspace: Workspace): Promise<{ path: string;
 }
 
 async function walk(root: string, prefix: string, files: { path: string; contents: string }[]): Promise<void> {
-  if (files.length >= 40) return;
+  if (files.length >= 500) return;
   const entries = await readdir(path.join(root, prefix), { withFileTypes: true });
   for (const entry of entries) {
-    if (files.length >= 40) return;
+    if (files.length >= 500) return;
     if (SKIP.has(entry.name)) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {

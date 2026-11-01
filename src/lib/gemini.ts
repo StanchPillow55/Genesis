@@ -37,7 +37,7 @@ export function geminiCredentials(): { apiKey: string; model: string } | null {
   if (!apiKey?.trim()) return null;
   return {
     apiKey: apiKey.trim(),
-    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.8-flash",
+    model: process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash",
   };
 }
 
@@ -50,19 +50,35 @@ export function createGeminiTextClient(): ModelTextClient | null {
     apiKey: credentials.apiKey,
     async complete({ system, user }) {
       const ai = new GoogleGenAI({ apiKey: credentials.apiKey });
-      const response = await ai.models.generateContent({
-        model: credentials.model,
-        contents: user,
-        config: {
-          systemInstruction: system,
-          responseMimeType: "application/json",
-          temperature: 0,
-        },
-      });
-      if (!response.text?.trim()) {
-        throw new Error("The model returned an empty response.");
+      const modelsToTry = [
+        credentials.model,
+        ...(credentials.model !== "gemini-3.5-flash" ? ["gemini-3.5-flash"] : []),
+        ...(credentials.model !== "gemini-3.8-flash" ? ["gemini-3.8-flash"] : []),
+      ];
+      let lastError: unknown;
+      for (const model of modelsToTry) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: user,
+            config: {
+              systemInstruction: system,
+              responseMimeType: "application/json",
+              temperature: 0,
+              abortSignal: AbortSignal.timeout(45_000),
+            },
+          });
+          if (response.text?.trim()) {
+            return response.text;
+          }
+        } catch (err) {
+          lastError = err;
+          const msg = err && typeof err === "object" && "message" in err ? String((err as { message?: string }).message) : "";
+          const isTransient = msg.includes("503") || msg.includes("404") || msg.includes("high demand") || msg.includes("UNAVAILABLE") || msg.includes("AbortError") || msg.includes("timeout");
+          if (!isTransient) throw err;
+        }
       }
-      return response.text;
+      throw lastError instanceof Error ? lastError : new Error(String(lastError));
     },
   };
 }
