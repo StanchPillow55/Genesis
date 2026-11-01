@@ -5,6 +5,8 @@ import {
   ErrorCode,
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
+import { existsSync, realpathSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { canonicalizeRoot } from "./session";
 import { getSessionRegistry } from "./session-store";
@@ -33,24 +35,58 @@ export type TrackedTask = {
 
 export type ProofLoopMcpServerOptions = {
   allowedRoots?: string[];
+  allowedProjects?: string[];
   mockBackend?: AgentBackend;
   autoAccept?: boolean;
 };
 
-export function getAllowedRoots(): string[] {
+export function getAllowedProjects(): string[] {
+  const explicitProjects = process.env.PROOFLOOP_ALLOWED_PROJECTS;
+  if (explicitProjects) {
+    return explicitProjects
+      .split(/[:,]/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => {
+        try {
+          return realpathSync(path.resolve(p));
+        } catch {
+          return path.resolve(p);
+        }
+      });
+  }
+
   const configured = process.env.PROOFLOOP_ALLOWED_ROOTS;
   if (configured) {
     return configured
       .split(":")
-      .map((r) => path.resolve(r.trim()))
-      .filter(Boolean);
+      .map((r) => r.trim())
+      .filter(Boolean)
+      .map((r) => {
+        try {
+          return realpathSync(path.resolve(r));
+        } catch {
+          return path.resolve(r);
+        }
+      });
   }
-  return [path.resolve("/Users/bradleyharaguchi/proofloop")];
+
+  // Least-privilege default: only the current working directory
+  try {
+    return [realpathSync(process.cwd())];
+  } catch {
+    return [path.resolve(process.cwd())];
+  }
+}
+
+export function getAllowedRoots(): string[] {
+  return getAllowedProjects();
 }
 
 export function validateProjectPath(
   projectPath: string,
   allowedRoots: string[] = getAllowedRoots(),
+  options?: { requireConfig?: boolean },
 ): string {
   if (!projectPath || typeof projectPath !== "string") {
     throw new McpError(
@@ -77,7 +113,36 @@ export function validateProjectPath(
     );
   }
 
-  const isAllowed = allowedRoots.some(
+  // Check against sensitive system locations and credential directories
+  const sensitivePrefixes = [
+    "/etc",
+    "/private/etc",
+    "/System",
+    "/Library",
+    "/usr",
+    "/bin",
+    "/sbin",
+    path.join(os.homedir(), ".ssh"),
+    path.join(os.homedir(), ".aws"),
+    path.join(os.homedir(), ".gemini"),
+  ];
+
+  if (sensitivePrefixes.some((s) => resolved === s || resolved.startsWith(s + path.sep))) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Access to sensitive system or credential path "${resolved}" is strictly prohibited.`,
+    );
+  }
+
+  const canonicalRoots = allowedRoots.map((r) => {
+    try {
+      return realpathSync(path.resolve(r));
+    } catch {
+      return path.resolve(r);
+    }
+  });
+
+  const isAllowed = canonicalRoots.some(
     (root) =>
       resolved === root ||
       resolved.startsWith(root.endsWith(path.sep) ? root : root + path.sep),
@@ -90,14 +155,26 @@ export function validateProjectPath(
     );
   }
 
+  if (options?.requireConfig !== false) {
+    const configPath = path.join(resolved, "proofloop.yaml");
+    if (!existsSync(configPath)) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        `Project path "${resolved}" lacks a proofloop.yaml contract. Only configured ProofLoop projects are authorized.`,
+      );
+    }
+  }
+
   return resolved;
 }
 
 export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
   server: Server;
   tasks: Map<string, TrackedTask>;
+  close: () => Promise<void>;
 } {
-  const allowedRoots = options?.allowedRoots ?? getAllowedRoots();
+  const allowedRoots =
+    options?.allowedProjects ?? options?.allowedRoots ?? getAllowedProjects();
   const tasks = new Map<string, TrackedTask>();
 
   const server = new Server(
@@ -374,12 +451,20 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
       if (!task) {
         throw new McpError(ErrorCode.InvalidParams, `Unknown taskId: ${taskId}`);
       }
-      const run = getLocalRun(task.projectId, taskId);
+      let run = getLocalRun(task.projectId, taskId);
       if (!run) {
         throw new McpError(
           ErrorCode.InternalError,
           `Run record not found for taskId: ${taskId}`,
         );
+      }
+      // If task proved and auto-accept is finalizing the branch, give it a moment
+      if (run.view.status === "proved" && !run.accepted?.branch && task.settledPromise) {
+        await Promise.race([
+          task.settledPromise,
+          new Promise((r) => setTimeout(r, 1000)),
+        ]);
+        run = getLocalRun(task.projectId, taskId) ?? run;
       }
       return {
         content: [
@@ -584,7 +669,17 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
     throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
   });
 
-  return { server, tasks };
+  const close = async () => {
+    for (const [taskId, task] of tasks.entries()) {
+      try {
+        stopLocalRun(task.projectId, taskId);
+        await discardLocalRun(task.projectId, taskId);
+      } catch {}
+    }
+    await server.close();
+  };
+
+  return { server, tasks, close };
 }
 
 async function monitorTaskCompletion(

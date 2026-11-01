@@ -116,13 +116,14 @@ export async function acceptIsolation(
   if (isolation.kind === "git-worktree") {
     const revision = isolation.baseRevision ?? "run";
     const branch = strategy === "branch" ? proofloopBranchName(revision, slug) : null;
+    let createdBranch = branch;
     if (strategy === "branch") {
-      await commitWorktree(isolation, branch ?? slug);
+      createdBranch = await commitWorktree(isolation, branch ?? slug);
     } else {
       await applyWorktreeDiff(isolation);
     }
     await removeWorktree(isolation);
-    return { strategy, branch };
+    return { strategy, branch: createdBranch };
   }
 
   const branch = strategy === "branch" ? proofloopBranchName(isolation.id, slug) : null;
@@ -145,10 +146,14 @@ export async function discardIsolation(isolation: Isolation): Promise<void> {
   await rm(isolation.directory, { recursive: true, force: true });
 }
 
-async function commitWorktree(isolation: Isolation, branch: string): Promise<void> {
-  const existing = await runGit(["-C", isolation.sourceRoot, "show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
-  if (existing.code === 0) {
-    throw new Error(`Branch ${branch} already exists.`);
+async function commitWorktree(isolation: Isolation, branch: string): Promise<string> {
+  let targetBranch = branch;
+  let counter = 1;
+  while (true) {
+    const existing = await runGit(["-C", isolation.sourceRoot, "show-ref", "--verify", "--quiet", `refs/heads/${targetBranch}`]);
+    if (existing.code !== 0) break;
+    counter++;
+    targetBranch = `${branch}-${counter}`;
   }
   for (const name of ["node_modules", ".venv", "venv"]) {
     try {
@@ -166,7 +171,7 @@ async function commitWorktree(isolation: Isolation, branch: string): Promise<voi
   }
   const cached = await runGit(["-C", isolation.worktreeRoot, "diff", "--cached", "--quiet"]);
   if (cached.code !== 0) {
-    const committed = await runGit(["-C", isolation.worktreeRoot, "commit", "-m", `ProofLoop: ${branch}`]);
+    const committed = await runGit(["-C", isolation.worktreeRoot, "commit", "-m", `ProofLoop: ${targetBranch}`]);
     if (committed.code !== 0) {
       throw new Error(
         committed.stderr.trim() ||
@@ -174,10 +179,11 @@ async function commitWorktree(isolation: Isolation, branch: string): Promise<voi
       );
     }
   }
-  const checkedOut = await runGit(["-C", isolation.worktreeRoot, "checkout", "-b", branch]);
+  const checkedOut = await runGit(["-C", isolation.worktreeRoot, "checkout", "-b", targetBranch]);
   if (checkedOut.code !== 0) {
-    throw new Error(checkedOut.stderr.trim() || `Could not create ${branch}.`);
+    throw new Error(checkedOut.stderr.trim() || `Could not create ${targetBranch}.`);
   }
+  return targetBranch;
 }
 
 async function applyWorktreeDiff(isolation: Isolation): Promise<void> {

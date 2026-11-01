@@ -70,6 +70,24 @@ test("ProofLoop IDE MCP Server: Security boundaries and path authorization", asy
     () => validateProjectPath("/Users/bradleyharaguchi/proofloop/nonexistent_dir_12345", allowedRoots),
     /Not a directory/,
   );
+
+  // 4. Directory lacking proofloop.yaml rejected by default
+  const emptyDir = path.join(tmpdir(), "empty_project_test_" + Date.now());
+  await mkdir(emptyDir, { recursive: true });
+  try {
+    assert.throws(
+      () => validateProjectPath(emptyDir, [emptyDir], { requireConfig: true }),
+      /lacks a proofloop.yaml contract/,
+    );
+  } finally {
+    await rm(emptyDir, { recursive: true, force: true });
+  }
+
+  // 5. Sensitive system locations rejected
+  assert.throws(
+    () => validateProjectPath("/etc", ["/etc"]),
+    /Access to sensitive system or credential path/,
+  );
 });
 
 test("ProofLoop IDE MCP Server: Lifecycle management (start, poll, status, cancel)", async () => {

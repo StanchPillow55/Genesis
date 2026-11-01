@@ -40,16 +40,16 @@ if (!process.env.PROOFLOOP_GATEWAY) {
 }
 
 async function main() {
-  const { server } = createProofLoopMcpServer();
+  const { server, close } = createProofLoopMcpServer();
   const transport = new StdioServerTransport();
 
   process.on("SIGINT", async () => {
-    await server.close();
+    await close();
     process.exit(0);
   });
 
   process.on("SIGTERM", async () => {
-    await server.close();
+    await close();
     process.exit(0);
   });
 

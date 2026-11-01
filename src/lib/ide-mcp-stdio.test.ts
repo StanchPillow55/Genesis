@@ -6,6 +6,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 
 test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor configuration", async () => {
   const mcpScriptPath = path.resolve(process.cwd(), "src/mcp-server.ts");
+  const dogfoodProject = "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools";
 
   const transport = new StdioClientTransport({
     command: "node",
@@ -14,7 +15,7 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
     env: {
       ...process.env,
       PROOFLOOP_GATEWAY: "safety-proxy",
-      PROOFLOOP_ALLOWED_ROOTS: "/Users/bradleyharaguchi/proofloop",
+      PROOFLOOP_ALLOWED_PROJECTS: dogfoodProject,
     },
   });
 
@@ -43,6 +44,20 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
     assert.ok(listRes.content && listRes.content.length > 0);
     const listData = JSON.parse((listRes.content[0] as { text: string }).text);
     assert.ok(Array.isArray(listData.tasks));
+
+    // 3. Test that unauthorized sibling project is rejected by stdio server
+    await assert.rejects(
+      async () => {
+        await client.callTool({
+          name: "proofloop_start_verification",
+          arguments: {
+            projectPath: "/Users/bradleyharaguchi/proofloop/safety-proxy",
+          },
+        });
+      },
+      /Unauthorized project path|Access denied/,
+      "Must reject unauthorized project outside PROOFLOOP_ALLOWED_PROJECTS",
+    );
   } finally {
     await client.close();
   }

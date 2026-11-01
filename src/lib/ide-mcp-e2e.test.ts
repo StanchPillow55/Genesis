@@ -52,7 +52,7 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
     },
   };
 
-  const { server } = createProofLoopMcpServer({
+  const { server, tasks, close } = createProofLoopMcpServer({
     allowedRoots: ["/Users/bradleyharaguchi/proofloop"],
     autoAccept: true,
     mockBackend,
@@ -153,6 +153,10 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
       } else {
         // Quota exhaustion or stopped
         console.warn(`[TRIAL ${t}] Note: Agent stopped before proving (e.g. Free Tier API rate limits).`);
+        await client.callTool({
+          name: "proofloop_cancel_task",
+          arguments: { taskId },
+        }).catch(() => {});
       }
 
       // 6. Clean up the accepted branch if created so git stays clean
@@ -163,7 +167,7 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
         }).catch(() => {});
       }
 
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 1000));
     }
 
     console.log("\n================ TRIAL SUMMARY ================");
@@ -178,8 +182,8 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
 
     assert.ok(successCount >= 1, "At least one trial must prove successfully");
   } finally {
-    await client.close();
-    await server.close();
+    await client.close().catch(() => {});
+    await close().catch(() => {});
 
     // Verify dogfood source is 100% pristine
     const originalStatus = await executeCommand("git status -s", {

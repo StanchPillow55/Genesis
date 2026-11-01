@@ -9,7 +9,7 @@
       ],
       "env": {
         "PROOFLOOP_GATEWAY": "safety-proxy",
-        "PROOFLOOP_ALLOWED_ROOTS": "/Users/bradleyharaguchi/proofloop"
+        "PROOFLOOP_ALLOWED_PROJECTS": "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools"
       }
     }
   }
