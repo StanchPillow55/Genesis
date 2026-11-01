@@ -423,10 +423,44 @@ export async function runProjectLoop(options: {
 
     if (action.type === "delete") {
       const removed = await workspace.delete(action.path, grant);
-      if (removed.ok && removed.value.deleted) filesChanged.add(action.path);
+      if (removed.ok && removed.value.deleted) {
+        filesChanged.add(action.path);
+      } else if (!removed.ok) {
+        view.policyDecisions.pop();
+        const denied = {
+          action: `${action.type} ${action.path}`,
+          decision: "deny" as const,
+          detail: "The gateway policy denied this delete. The file was not changed.",
+        };
+        view.policyDecisions.push(denied);
+        blocked.push({
+          file: action.path,
+          policy: "delete",
+          reason: `delete ${action.path} was blocked by gateway policy.`,
+        });
+        state = recordPolicy(state, denied, at());
+        view.structured = publicRunState(state);
+      }
     } else {
       const written = await workspace.write(action.path, action.contents, grant);
-      if (written.ok && written.value.changed) filesChanged.add(action.path);
+      if (written.ok && written.value.changed) {
+        filesChanged.add(action.path);
+      } else if (!written.ok) {
+        view.policyDecisions.pop();
+        const denied = {
+          action: `${action.type} ${action.path}`,
+          decision: "deny" as const,
+          detail: "The gateway policy denied this edit. The file was not changed.",
+        };
+        view.policyDecisions.push(denied);
+        blocked.push({
+          file: action.path,
+          policy: isTestPath(action.path) ? "modifyTests" : "editSource",
+          reason: `write ${action.path} was blocked by gateway policy.`,
+        });
+        state = recordPolicy(state, denied, at());
+        view.structured = publicRunState(state);
+      }
     }
     await refreshDiff();
     publish();
