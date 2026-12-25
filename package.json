@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "bin": {
-    "proofloop": "./bin/proofloop.mjs"
+    "proofloop": "./bin/proofloop.mjs",
+    "proofloopd": "./bin/proofloopd.mjs",
+    "proofloop-mcp": "./bin/proofloop-mcp.mjs"
   },
   "scripts": {
     "proofloop": "tsx src/cli.ts",
@@ -11,11 +13,17 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 38471",
     "lint": "eslint",
-    "test": "tsx --test src/lib/*.test.ts"
+    "test": "tsx --test src/lib/*.test.ts",
+    "test:unit": "tsx --test src/lib/{acceptance,agent,amendment,api-guard,claude-agent,cli,context-pack,context-select,critic,daemon,decision-record,dogfood-experiment,gemini,headless-run,model-route,project-compile,project-config,project-run,proofloop,run-state,runs-proxy,safety-proxy-workspace,session,shell,workflow,workspace,worktree}.test.ts",
+    "test:mcp": "tsx --test src/lib/{ide-mcp-server,ide-mcp-stdio}.test.ts",
+    "test:e2e": "tsx --test src/lib/ide-mcp-e2e.test.ts",
+    "test:live": "tsx --test src/lib/live-dogfood.test.ts",
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
     "@google/genai": "^2.27.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.4.0",
     "lucide-react": "^1.50.0",

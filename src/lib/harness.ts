@@ -1,3 +1,4 @@
+import { isTestPath } from "./test-path";
 import type { AgentBackend, ProposedAction, ProposedStep } from "./agent";
 import { applyAmendment, formatVerifier, verifierCommandName, type LoopContract } from "./contract";
 import type { CheckResult, CommandResult, VerifierReport, VerifyResponse } from "./verifier";
@@ -32,7 +33,8 @@ export type TimelineEvent = {
 
 export type PolicyBlock = {
   file: string;
-  policy: "modifyTests" | "delete" | "editSource";
+  /** The contract rule that stopped the edit, or "gateway" when Safety-Proxy did. */
+  policy: "modifyTests" | "delete" | "editSource" | "writeGlobs" | "gateway";
   reason: string;
 };
 
@@ -56,7 +58,7 @@ export type Proof = {
 
 export type RunStatus = "idle" | "running" | "waiting-for-approval" | "proved" | "stopped";
 
-export type StopReason = "paused" | "max-attempts" | "crash" | null;
+export type StopReason = "paused" | "max-attempts" | "crash" | "time-ceiling" | "token-ceiling" | null;
 
 export type ApprovalRequest = {
   id: string;
@@ -450,15 +452,14 @@ async function writeDiff(workspace: Workspace, path: string, contents: string): 
   return unifiedDiff(path, current.value, contents);
 }
 
-function policyField(action: ProposedAction): "modifyTests" | "delete" | "editSource" {
+type FileAction = Exclude<ProposedAction, { type: "amendment" }>;
+
+function policyField(action: FileAction): "modifyTests" | "delete" | "editSource" {
   if (action.type === "delete") return "delete";
-  if (/(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/.test(action.path) || action.path.includes("__tests__/")) {
-    return "modifyTests";
-  }
-  return "editSource";
+  return isTestPath(action.path) ? "modifyTests" : "editSource";
 }
 
-function actionCopy(action: ProposedAction, attempt: number): {
+function actionCopy(action: FileAction, attempt: number): {
   blockTitle: string;
   blockDetail: string;
   blockReason: string;

@@ -1,6 +1,14 @@
 import type { LoopContract } from "./contract";
 import { parseContract } from "./contract";
+import type { DecisionRecord } from "./decision-record";
+import type { ContextPack } from "./run-state";
 import { normalizeWorkspacePath } from "./workspace";
+
+export type AgentCapabilities = {
+  write: boolean;
+  shell: boolean;
+  review: boolean;
+};
 
 export type ProposedAction =
   | { type: "write"; path: string; contents: string }
@@ -31,10 +39,19 @@ export type AgentContext = {
   files: AgentFile[];
   verifierFailure: string | null;
   contract: LoopContract;
+  changedFiles?: string[];
+  constraints?: string[];
+  omittedArtifactIds?: string[];
+  packBudgetTokens?: number;
+  /** Present when the caller already compiled the pack. The model path recompiles from it. */
+  pack?: ContextPack;
+  /** Shared across agents. Transcripts are not part of this object. */
+  decisionRecord?: DecisionRecord;
 };
 
 export type AgentBackend = {
   name: string;
+  capabilities?: AgentCapabilities;
   proposeStep(context: AgentContext): Promise<ProposedStep>;
 };
 

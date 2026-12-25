@@ -45,7 +45,10 @@ export function compileForProject(input: {
   } else if (uncertainty) {
     notes.push("The goal is unclear, so uncertainty is set and the loop will not run until you answer.");
   } else {
-    notes.push("No model key is set. The local parser set the goal and uncertainty.");
+    notes.push("No model was used here. The local parser set the goal and uncertainty.");
+  }
+  if (local.contract.policies.modifyTests !== "allow") {
+    notes.push(`The goal limits test edits, so modifyTests is ${local.contract.policies.modifyTests}.`);
   }
 
   return {
@@ -53,9 +56,10 @@ export function compileForProject(input: {
       goal,
       maxAttempts: input.config.attempts,
       policies: {
-        modifyTests: "allow",
+        // Read from the user's own sentence, never from the model
+        modifyTests: local.contract.policies.modifyTests,
         delete: input.config.delete,
-        editSource: "allow",
+        editSource: local.contract.policies.editSource,
       },
       verifier: {
         commands: input.config.verify.commands.map((command) => ({ type: "shell" as const, command })),

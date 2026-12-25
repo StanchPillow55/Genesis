@@ -129,6 +129,31 @@ test("the isolation API returns an id and a branch, not a filesystem path", asyn
   }
 });
 
+test("duplicate branch accept resolves with a numeric suffix instead of crashing", async () => {
+  const root = await initRepo();
+  try {
+    // Run 1: Create and accept branch
+    const iso1 = await createIsolation(root);
+    await writeFile(path.join(iso1.workspaceRoot, "note.txt"), "run 1 edit\n");
+    const accept1 = await acceptIsolation(iso1, { strategy: "branch", slug: "same-goal" });
+    assert.match(accept1.branch!, /^proofloop\/[a-f0-9]+-same-goal$/);
+
+    // Run 2: Same slug should resolve collision with suffix
+    const iso2 = await createIsolation(root);
+    await writeFile(path.join(iso2.workspaceRoot, "note.txt"), "run 2 edit\n");
+    const accept2 = await acceptIsolation(iso2, { strategy: "branch", slug: "same-goal" });
+    assert.equal(accept2.branch, `${accept1.branch}-2`);
+
+    // Run 3: Third collision should produce -3
+    const iso3 = await createIsolation(root);
+    await writeFile(path.join(iso3.workspaceRoot, "note.txt"), "run 3 edit\n");
+    const accept3 = await acceptIsolation(iso3, { strategy: "branch", slug: "same-goal" });
+    assert.equal(accept3.branch, `${accept1.branch}-3`);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 async function initRepo(): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), "proofloop-repo-"));
   git(root, ["init", "-b", "main"]);
@@ -154,7 +179,7 @@ function jsonRequest(projectId: string, body: unknown): Request {
   return new Request("http://127.0.0.1:38471/api/isolations", {
     method: "POST",
     headers,
-    body: JSON.stringify({ ...body, projectId }),
+    body: JSON.stringify({ ...(body as object), projectId }),
   });
 }
 

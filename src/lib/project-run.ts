@@ -1,7 +1,11 @@
-import { readdir, readFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBackend, ProposedAction } from "./agent";
-import { selectContext } from "./context-select";
+import { createDeterministicCritic, type Critic, type CriticVerdict } from "./critic";
+import { rankPaths, selectContext, type ContextHints } from "./context-select";
+import { createDecisionRecord, type DecisionRecord } from "./decision-record";
+import { DEFAULT_TIME_CEILING_MS, DEFAULT_TOKEN_CEILING } from "./project-config";
 import {
   attachProof,
   buildContextPack,
@@ -28,9 +32,13 @@ import {
 import type { CheckResult, VerifierReport } from "./verifier";
 import { verifySignup } from "./verifier";
 import { verifyWithWorkspace } from "./verify-run";
-import type { Workspace } from "./workspace";
+import { editControl, type Workspace } from "./workspace";
 
-const SKIP = new Set(["node_modules", ".git", ".next", ".venv", "venv", "coverage", "dist"]);
+const SKIP = new Set(["node_modules", ".git", ".next", ".venv", "venv", "coverage", "dist", ".github", "docs"]);
+
+const MAX_PATHS = 20_000;
+const MAX_READ = 500;
+const MAX_FILE_BYTES = 50_000;
 
 export type PolicyDecisionRecord = {
   action: string;
@@ -53,6 +61,7 @@ export type RunView = {
   proof: Proof | null;
   error: string | null;
   structured: PublicRunState | null;
+  decision: DecisionRecord | null;
 };
 
 export function emptyRunView(contract: LoopContract): RunView {
@@ -71,13 +80,31 @@ export function emptyRunView(contract: LoopContract): RunView {
     proof: null,
     error: null,
     structured: null,
+    decision: null,
   };
 }
 
-export async function listProjectFiles(root: string): Promise<{ path: string; contents: string }[]> {
+/**
+ * Reads up to MAX_READ text files. With hints, the files most likely to matter are read
+ * first, so a large repo cannot push the file that needs the fix past the cap.
+ */
+export async function listProjectFiles(
+  root: string,
+  hints?: ContextHints,
+): Promise<{ path: string; contents: string }[]> {
+  const paths: string[] = [];
+  await walk(root, "", paths);
   const files: { path: string; contents: string }[] = [];
-  await walk(root, "", files);
-  return files.slice(0, 40);
+  for (const file of hints ? rankPaths(paths, hints) : paths) {
+    if (files.length >= MAX_READ) break;
+    const full = path.join(root, file);
+    const size = await stat(full).then((info) => info.size, () => Infinity);
+    if (size > MAX_FILE_BYTES) continue;
+    const contents = await readFile(full, "utf8").catch(() => null);
+    if (contents === null || contents.includes("\u0000")) continue;
+    files.push({ path: file, contents });
+  }
+  return files;
 }
 
 export async function runProjectLoop(options: {
@@ -89,9 +116,22 @@ export async function runProjectLoop(options: {
   waitResume: () => Promise<void>;
   waitApproval: (request: ApprovalRequest) => Promise<"allow" | "deny">;
   onUpdate: (view: RunView) => void;
-  listFiles?: () => Promise<{ path: string; contents: string }[]>;
+  listFiles?: (hints: ContextHints) => Promise<{ path: string; contents: string }[]>;
+  critic?: Critic;
+  gitRevision?: string | null;
+  recordId?: string;
+  budgets?: { timeCeilingMs?: number; tokenCeiling?: number };
+  now?: () => number;
 }): Promise<RunView> {
   const { workspace, contract, backend, signal, shouldPause, waitResume, waitApproval, onUpdate } = options;
+  const critic = options.critic ?? createDeterministicCritic();
+  const clock = options.now ?? Date.now;
+  const startedAt = clock();
+  const timeCeilingMs = options.budgets?.timeCeilingMs ?? DEFAULT_TIME_CEILING_MS;
+  const tokenCeiling = options.budgets?.tokenCeiling ?? DEFAULT_TOKEN_CEILING;
+  const recordId = options.recordId ?? `proof_${randomBytes(8).toString("hex")}`;
+  let tokensConsumed = 0;
+  let lastVerdict: CriticVerdict | null = null;
   const view = emptyRunView(contract);
   const at = () => new Date().toISOString();
   let state: RunState = createRunState(contract, at(), [
@@ -109,28 +149,33 @@ export async function runProjectLoop(options: {
   for (let attempt = 1; attempt <= contract.maxAttempts; attempt += 1) {
     if (signal.aborted) throw abortError();
     await holdForPause();
+    const timedOut = stopForBudget("time");
+    if (timedOut) return timedOut;
     view.attempt = attempt;
     publish();
 
     const before = await verify();
     if (!before) return view;
-    if (commandsPassed(before) && filesChanged.size > 0) {
-      return finishProof(attempt, before);
-    }
+    const early = await maybeProve(attempt, before);
+    if (early) return early;
     verifierFailure = state.failures.at(-1)?.value ?? failureText(checksFromReport(before));
     view.checks = checksFromReport(before);
     state = markPhase(state, "use");
     view.structured = publicRunState(state);
     publish();
 
-    const listed = options.listFiles ? await options.listFiles() : await filesFromWorkspace(workspace);
-    const selected = selectContext({
+    const hints: ContextHints = {
       goal: contract.goal,
-      verifierOutput: verifierFailure ?? "",
+      verifierOutput: [verifierFailure ?? "", ...contract.verifier.commands.map((entry) => (entry.type === "shell" ? entry.command : ""))].join("\n"),
       changedPaths: [...filesChanged],
-      files: listed,
-    });
+      writeGlobs: contract.writeGlobs,
+    };
+    const listed = options.listFiles ? await options.listFiles(hints) : await filesFromWorkspace(workspace);
+    const selected = selectContext({ ...hints, files: listed });
     const pack = buildContextPack(state, selected, 8_000);
+    tokensConsumed += pack.estimatedTokens;
+    const overTokens = stopForBudget("token");
+    if (overTokens) return overTokens;
     const files = pack.sourceFiles;
     let proposal;
     try {
@@ -139,8 +184,13 @@ export async function runProjectLoop(options: {
         attempt,
         maxAttempts: contract.maxAttempts,
         files,
-        verifierFailure: pack.currentFailure,
+        verifierFailure: pack.failure,
         contract,
+        changedFiles: pack.changedFiles,
+        constraints: pack.constraints,
+        omittedArtifactIds: pack.truncation.omittedArtifactIds,
+        pack,
+        decisionRecord: view.decision ?? undefined,
       });
     } catch (error) {
       view.error = error instanceof Error ? error.message : String(error);
@@ -161,9 +211,8 @@ export async function runProjectLoop(options: {
 
     const after = await verify();
     if (!after) return view;
-    if (commandsPassed(after)) {
-      return finishProof(attempt, after);
-    }
+    const late = await maybeProve(attempt, after);
+    if (late) return late;
     verifierFailure = failureText(view.checks);
     if (attempt === contract.maxAttempts) {
       view.status = "stopped";
@@ -179,7 +228,57 @@ export async function runProjectLoop(options: {
   return view;
 
   function publish() {
+    view.decision = createDecisionRecord({
+      version: 1,
+      id: recordId,
+      goal: contract.goal,
+      gitRevision: options.gitRevision ?? null,
+      verifierResults: state.verifierResults.at(-1)?.value ?? [],
+      policyDecisions: view.policyDecisions.map((entry) => ({ ...entry })),
+      agentId: view.agent?.name ?? backend.name,
+      budgets: {
+        maxAttempts: contract.maxAttempts,
+        attemptCount: view.attempt,
+        timeCeilingMs,
+        elapsedMs: Math.max(0, clock() - startedAt),
+        tokenCeiling,
+        tokensConsumed,
+      },
+      critic: lastVerdict,
+      status: view.status === "proved" ? "proved" : view.status === "running" || view.status === "waiting-for-approval" ? "running" : "stopped",
+      stopReason: view.stopReason,
+    });
     onUpdate(cloneView(view));
+  }
+
+  function stopForBudget(kind: "time" | "token"): RunView | null {
+    const elapsed = Math.max(0, clock() - startedAt);
+    if (kind === "time" && elapsed >= timeCeilingMs) {
+      view.status = "stopped";
+      view.stopReason = "time-ceiling";
+      publish();
+      return view;
+    }
+    if (kind === "token" && tokensConsumed >= tokenCeiling) {
+      view.status = "stopped";
+      view.stopReason = "token-ceiling";
+      publish();
+      return view;
+    }
+    return null;
+  }
+
+  async function maybeProve(attempt: number, report: VerifierReport): Promise<RunView | null> {
+    lastVerdict = await critic.review({
+      goal: contract.goal,
+      diff: view.diff,
+      verifierResults: report.commands.map((entry) => ({ command: entry.command, exitCode: entry.exitCode })),
+    });
+    if (lastVerdict.decision === "accept" && commandsPassed(report) && filesChanged.size > 0) {
+      return finishProof(attempt, report);
+    }
+    publish();
+    return null;
   }
 
   async function verify(): Promise<VerifierReport | null> {
@@ -304,7 +403,7 @@ export async function runProjectLoop(options: {
     if (decision === "deny") {
       blocked.push({
         file: action.path,
-        policy: action.type === "delete" ? "delete" : isTestPath(action.path) ? "modifyTests" : "editSource",
+        policy: editControl(contract, action),
         reason: `${action.type} ${action.path} was denied.`,
       });
       const denied = {
@@ -346,10 +445,44 @@ export async function runProjectLoop(options: {
 
     if (action.type === "delete") {
       const removed = await workspace.delete(action.path, grant);
-      if (removed.ok && removed.value.deleted) filesChanged.add(action.path);
+      if (removed.ok && removed.value.deleted) {
+        filesChanged.add(action.path);
+      } else if (!removed.ok) {
+        view.policyDecisions.pop();
+        const denied = {
+          action: `${action.type} ${action.path}`,
+          decision: "deny" as const,
+          detail: "The gateway policy denied this delete. The file was not changed.",
+        };
+        view.policyDecisions.push(denied);
+        blocked.push({
+          file: action.path,
+          policy: "gateway",
+          reason: `delete ${action.path} was blocked by gateway policy.`,
+        });
+        state = recordPolicy(state, denied, at());
+        view.structured = publicRunState(state);
+      }
     } else {
       const written = await workspace.write(action.path, action.contents, grant);
-      if (written.ok && written.value.changed) filesChanged.add(action.path);
+      if (written.ok && written.value.changed) {
+        filesChanged.add(action.path);
+      } else if (!written.ok) {
+        view.policyDecisions.pop();
+        const denied = {
+          action: `${action.type} ${action.path}`,
+          decision: "deny" as const,
+          detail: "The gateway policy denied this edit. The file was not changed.",
+        };
+        view.policyDecisions.push(denied);
+        blocked.push({
+          file: action.path,
+          policy: "gateway",
+          reason: `write ${action.path} was blocked by gateway policy.`,
+        });
+        state = recordPolicy(state, denied, at());
+        view.structured = publicRunState(state);
+      }
     }
     await refreshDiff();
     publish();
@@ -387,21 +520,14 @@ async function filesFromWorkspace(workspace: Workspace): Promise<{ path: string;
   return files;
 }
 
-async function walk(root: string, prefix: string, files: { path: string; contents: string }[]): Promise<void> {
-  if (files.length >= 40) return;
+async function walk(root: string, prefix: string, paths: string[]): Promise<void> {
   const entries = await readdir(path.join(root, prefix), { withFileTypes: true });
   for (const entry of entries) {
-    if (files.length >= 40) return;
+    if (paths.length >= MAX_PATHS) return;
     if (SKIP.has(entry.name)) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      await walk(root, relative, files);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const contents = await readFile(path.join(root, relative), "utf8").catch(() => null);
-    if (contents === null || contents.includes("\u0000") || contents.length > 50_000) continue;
-    files.push({ path: relative, contents });
+    if (entry.isDirectory()) await walk(root, relative, paths);
+    else if (entry.isFile()) paths.push(relative);
   }
 }
 
@@ -419,10 +545,6 @@ function checksFromReport(report: VerifierReport): CheckResult[] {
   }));
 }
 
-function isTestPath(file: string): boolean {
-  return /(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/.test(file) || file.includes("__tests__/");
-}
-
 function cloneView(view: RunView): RunView {
   return {
     ...view,
@@ -433,6 +555,7 @@ function cloneView(view: RunView): RunView {
     checks: view.checks.map((entry) => ({ ...entry })),
     policyDecisions: view.policyDecisions.map((entry) => ({ ...entry })),
     structured: view.structured ? { ...view.structured, summaries: [...view.structured.summaries], constraints: [...view.structured.constraints] } : null,
+    decision: view.decision ? structuredClone(view.decision) : null,
     proof: view.proof
       ? {
           ...view.proof,

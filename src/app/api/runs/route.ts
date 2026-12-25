@@ -1,6 +1,6 @@
 import { authorizeRequest, projectIdFrom } from "@/lib/api-guard";
 import { parseContract } from "@/lib/contract";
-import { startLocalRun } from "@/lib/run-registry";
+import { createDaemonClient, daemonEndpointFromEnv, DAEMON_UNAVAILABLE } from "@/lib/daemon-client";
 
 export const runtime = "nodejs";
 
@@ -26,11 +26,14 @@ export async function POST(request: Request) {
   if (contract.uncertainty) {
     return Response.json({ error: contract.uncertainty }, { status: 400 });
   }
-  try {
-    const run = await startLocalRun({ session: auth.session, contract });
-    return Response.json(run);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "The run could not start.";
-    return Response.json({ error: message }, { status: 400 });
+  const endpoint = daemonEndpointFromEnv();
+  if (!endpoint || endpoint.projectId !== auth.session.projectId) {
+    return Response.json(
+      { error: endpoint ? "Unknown project." : DAEMON_UNAVAILABLE },
+      { status: endpoint ? 403 : 503 },
+    );
   }
+  const client = createDaemonClient(endpoint);
+  const result = await client.startRun({ contract });
+  return Response.json(result.body, { status: result.status });
 }

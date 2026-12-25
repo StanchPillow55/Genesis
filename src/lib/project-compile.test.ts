@@ -3,16 +3,18 @@ import test from "node:test";
 import { PRESET_GOAL, compileWithFallback } from "./contract";
 import type { ProjectConfig } from "./project-config";
 import { compileForProject } from "./project-compile";
-import { createMemoryWorkspace, policyFromContract } from "./workspace";
+import { createMemoryWorkspace, editControl, policyFromContract } from "./workspace";
 
 const config: ProjectConfig = {
   version: 1,
-  agent: { provider: "gemini" },
+  agent: { provider: "gemini", fallback: "open" },
   verify: { commands: ["pytest"] },
   write: { globs: ["src/**"] },
   delete: "deny",
   attempts: 3,
   accept: "branch",
+  budgets: { timeCeilingMs: 600_000, tokenCeiling: 100_000 },
+  workflow: null,
 };
 
 test("the sample project still yields the fixture contract", () => {
@@ -76,4 +78,33 @@ test("write globs deny a path outside the contract", async () => {
   const deleted = await workspace.delete("other.txt", { approved: true });
   assert.equal(deleted.ok, false);
   if (!deleted.ok) assert.equal(deleted.decision, "deny");
+});
+
+test("a goal that protects the tests applies to a configured project, Python tests included", () => {
+  const compile = (goal: string) =>
+    policyFromContract(compileForProject({ goal, kind: "project", config: { ...config, write: { globs: ["**/*"] } } }).contract);
+  const write = (path: string) => ({ type: "write" as const, path, contents: "" });
+
+  const strict = compile("Make the failing tests pass but don't touch the tests.");
+  for (const file of ["src/a.test.ts", "models/test_a.py", "models/a_test.py", "tests/helpers.py", "conftest.py"]) {
+    assert.equal(strict.decide(write(file)), "deny", file);
+  }
+  for (const file of ["src/a.ts", "models/latest.py", "src/contest.py"]) {
+    assert.equal(strict.decide(write(file)), "allow", file);
+  }
+  assert.equal(compile("Make the failing tests pass.").decide(write("models/test_a.py")), "allow");
+});
+
+test("a glob that starts with ! excludes files, and the report names the rule that denied", () => {
+  const compiled = compileForProject({
+    goal: "Fix the currently failing tests.",
+    kind: "project",
+    config: { ...config, write: { globs: ["!models/test_*.py", "models/**"] } },
+  }).contract;
+  const policy = policyFromContract(compiled);
+  assert.equal(policy.decide({ type: "write", path: "models/score.py", contents: "" }), "allow");
+  assert.equal(policy.decide({ type: "write", path: "models/test_score.py", contents: "" }), "deny");
+  assert.equal(editControl(compiled, { type: "write", path: "models/test_score.py" }), "writeGlobs");
+  assert.equal(editControl(compiled, { type: "write", path: "models/score.py" }), "editSource");
+  assert.equal(editControl(compiled, { type: "delete", path: "models/score.py" }), "delete");
 });

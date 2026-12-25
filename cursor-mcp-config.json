@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "proofloop": {
+      "command": "node",
+      "args": ["/path/to/proof-loop/bin/proofloop-mcp.mjs"],
+      "env": {
+        "PROOFLOOP_GATEWAY": "safety-proxy",
+        "PROOFLOOP_SAFETY_PROXY_DIR": "/path/to/safety-proxy",
+        "PROOFLOOP_ALLOWED_PROJECTS": "/path/to/your-project"
+      }
+    }
+  }
+}

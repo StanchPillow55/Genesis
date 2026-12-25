@@ -1,15 +1,17 @@
 import { randomBytes } from "node:crypto";
 import type { AgentBackend } from "./agent";
 import { executeCommand } from "./command-choke";
+import type { Critic } from "./critic";
 import type { LoopContract } from "./contract";
-import { createGeminiAgentBackend } from "./gemini-agent";
-import { geminiCredentials } from "./gemini";
 import type { ApprovalRequest } from "./harness";
+import { createRoutedAgentBackend } from "./model-route";
+import { agentRoute, loadProjectConfig } from "./project-config";
 import { listProjectFiles, runProjectLoop, type RunView } from "./project-run";
 import { loadSeedProject } from "./sample-project";
 import type { ProjectSession } from "./session";
-import { policyFromContract, createMemoryWorkspace } from "./workspace";
+import { policyFromContract, createMemoryWorkspace, type Workspace } from "./workspace";
 import { createFsWorkspace } from "./workspace-fs";
+import { createSafetyProxyWorkspace, safetyProxyPaths } from "./safety-proxy-workspace";
 import { acceptIsolation, createIsolation, discardIsolation, type Isolation } from "./worktree";
 
 export type RunRecord = {
@@ -18,11 +20,13 @@ export type RunRecord = {
   view: RunView;
   accepted: { strategy: string; branch: string | null } | null;
   discarded: boolean;
+  gateway: "safety-proxy" | "none";
 };
 
 type LiveRun = RunRecord & {
   contract: LoopContract;
   isolation: Isolation | null;
+  workspace: Workspace | null;
   abort: AbortController;
   paused: boolean;
   resumeWait: (() => void) | null;
@@ -35,14 +39,32 @@ export async function startLocalRun(options: {
   session: ProjectSession;
   contract: LoopContract;
   backend?: AgentBackend;
+  budgets?: { timeCeilingMs?: number; tokenCeiling?: number };
+  critic?: Critic;
+  gateway?: "safety-proxy" | "none";
 }): Promise<RunRecord> {
   const contract: LoopContract = structuredClone(options.contract);
+  const config = options.session.kind === "project" ? loadProjectConfig(options.session.root) : null;
+  const useSafetyProxy =
+    process.env.PROOFLOOP_GATEWAY === "safety-proxy" ||
+    config?.gateway === "safety-proxy" ||
+    options.gateway === "safety-proxy";
+  if (options.session.kind === "project" && useSafetyProxy) safetyProxyPaths(); // Fail before a worktree exists
   const isolation = options.session.kind === "project" ? await createIsolation(options.session.root) : null;
+
   const workspace = isolation
-    ? createFsWorkspace({
-        root: isolation.workspaceRoot,
-        policy: policyFromContract(contract),
-      })
+    ? useSafetyProxy
+      ? await createSafetyProxyWorkspace({
+          root: isolation.workspaceRoot,
+          policy: policyFromContract(contract),
+        }).catch(async (error: unknown) => {
+          await discardIsolation(isolation);
+          throw error;
+        })
+      : createFsWorkspace({
+          root: isolation.workspaceRoot,
+          policy: policyFromContract(contract),
+        })
     : createMemoryWorkspace({
         files: sampleFiles(),
         policy: policyFromContract(contract),
@@ -66,11 +88,15 @@ export async function startLocalRun(options: {
       policyDecisions: [],
       proof: null,
       error: null,
+      structured: null,
+      decision: null,
     },
     accepted: null,
     discarded: false,
+    gateway: isolation && useSafetyProxy ? "safety-proxy" : "none",
     contract,
     isolation,
+    workspace,
     abort,
     paused: false,
     resumeWait: null,
@@ -80,7 +106,7 @@ export async function startLocalRun(options: {
   void runProjectLoop({
     workspace,
     contract,
-    backend: options.backend ?? defaultBackend(),
+    backend: options.backend ?? defaultBackend(options.session),
     signal: abort.signal,
     shouldPause: () => run.paused,
     waitResume: () =>
@@ -112,7 +138,10 @@ export async function startLocalRun(options: {
     onUpdate: (view) => {
       run.view = view;
     },
-    listFiles: isolation ? () => listProjectFiles(isolation.workspaceRoot) : undefined,
+    listFiles: isolation ? (hints) => listProjectFiles(isolation.workspaceRoot, hints) : undefined,
+    gitRevision: isolation?.baseRevision ?? null,
+    budgets: options.budgets,
+    critic: options.critic,
   }).catch((error: unknown) => {
     if (error instanceof Error && error.name === "AbortError") {
       if (run.view.status === "running" || run.view.status === "waiting-for-approval") {
@@ -182,13 +211,16 @@ export async function acceptLocalRun(projectId: string, runId: string): Promise<
   if (!run.isolation) {
     throw new Error("This sample run stays in memory. There is no worktree to accept.");
   }
-  if (run.accepted || run.discarded) return publicRun(run);
-  const result = await acceptIsolation(run.isolation, {
-    strategy: run.contract.acceptStrategy ?? "branch",
-    slug: run.contract.goal,
-  });
-  run.isolation = null;
-  run.accepted = result;
+  if (run.isolation) {
+    await run.workspace?.close?.().catch(() => {});
+    const result = await acceptIsolation(run.isolation, {
+      strategy: run.contract.acceptStrategy ?? "branch",
+      slug: run.contract.goal,
+    });
+    run.isolation = null;
+    run.accepted = result;
+    return publicRun(run);
+  }
   return publicRun(run);
 }
 
@@ -199,6 +231,7 @@ export async function discardLocalRun(projectId: string, runId: string): Promise
     run.abort.abort();
     run.view = { ...run.view, status: "stopped", stopReason: null, approval: null };
   }
+  await run.workspace?.close?.().catch(() => {});
   if (run.isolation) {
     await discardIsolation(run.isolation);
     run.isolation = null;
@@ -220,6 +253,7 @@ function publicRun(run: LiveRun): RunRecord {
     view: run.view,
     accepted: run.accepted,
     discarded: run.discarded,
+    gateway: run.gateway,
   };
 }
 
@@ -232,14 +266,11 @@ function sampleFiles(): Record<string, string> {
   };
 }
 
-function defaultBackend(): AgentBackend {
-  if (geminiCredentials()) return createGeminiAgentBackend();
-  return {
-    name: "gemini",
-    async proposeStep() {
-      throw new Error("No Gemini API key is set. A live model did not run.");
-    },
-  };
+function defaultBackend(session: ProjectSession): AgentBackend {
+  const config = session.kind === "project" ? loadProjectConfig(session.root) : null;
+  return createRoutedAgentBackend({
+    order: config ? agentRoute(config.agent) : agentRoute({ provider: "gemini", fallback: "open" }),
+  });
 }
 
 function abortError(): Error {

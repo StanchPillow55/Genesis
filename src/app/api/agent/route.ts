@@ -1,6 +1,7 @@
 import { authorizeRequest, projectIdFrom } from "@/lib/api-guard";
 import { parseAgentContext } from "@/lib/agent";
-import { createGeminiAgentBackend } from "@/lib/gemini-agent";
+import { proposeThroughRoute } from "@/lib/model-route";
+import { agentRoute, loadProjectConfig } from "@/lib/project-config";
 
 export const runtime = "nodejs";
 
@@ -24,9 +25,17 @@ export async function POST(request: Request) {
     return Response.json({ error: message }, { status: 400 });
   }
 
+  const config = auth.session.kind === "project" ? loadProjectConfig(auth.session.root) : null;
   try {
-    const step = await createGeminiAgentBackend().proposeStep(context);
-    return Response.json({ step, backend: "gemini" as const });
+    const outcome = await proposeThroughRoute({
+      context,
+      order: config ? agentRoute(config.agent) : undefined,
+    });
+    return Response.json({
+      step: outcome.step,
+      backend: outcome.backendName,
+      ...(outcome.model ? { model: outcome.model } : {}),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "The agent did not propose a step.";
     const status = /live model did not run|No Gemini API key|empty step/.test(message) ? 400 : 502;
