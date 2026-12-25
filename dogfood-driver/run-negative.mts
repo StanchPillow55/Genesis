@@ -12,14 +12,10 @@
 //
 // This uses createGeminiAgentBackend({ generate }) exactly like acceptance.test.ts,
 // so the harness treats it as a real agent step; the guards are the product's.
-import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-const envText = readFileSync("/Users/bradleyharaguchi/Downloads/SF Hacks/genesis/.env.local", "utf8");
-for (const line of envText.split("\n")) {
-  const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^"|"$/g, "");
-}
+const { loadModelSettings } = await import("../src/lib/model-env");
+loadModelSettings();
 
 const { loadProjectConfig } = await import("../src/lib/project-config");
 const { compileForProject } = await import("../src/lib/project-compile");

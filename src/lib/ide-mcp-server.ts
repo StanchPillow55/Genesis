@@ -13,14 +13,12 @@ import { getSessionRegistry } from "./session-store";
 import { loadProjectConfig } from "./project-config";
 import type { LoopContract } from "./contract";
 import type { AgentBackend } from "./agent";
-import { createGeminiAgentBackend } from "./gemini-agent";
 import {
   startLocalRun,
   getLocalRun,
   stopLocalRun,
   acceptLocalRun,
   discardLocalRun,
-  type RunRecord,
 } from "./run-registry";
 
 export type TrackedTask = {
@@ -195,7 +193,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         {
           name: "proofloop_start_verification",
           description:
-            "Start an authorized ProofLoop verification and self-healing task in an isolated worktree with Safety-Proxy mediation.",
+            "Start an authorized ProofLoop verification and self-healing task in an isolated worktree.",
           inputSchema: {
             type: "object",
             properties: {
@@ -211,15 +209,15 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
               },
               acceptStrategy: {
                 type: "string",
-                enum: ["branch", "commit", "pr", "inplace"],
+                enum: ["branch", "apply-uncommitted"],
                 description:
-                  "Git accept strategy upon successful verification. Defaults to 'branch'.",
+                  "What to do with a proved run. Defaults to the accept setting in proofloop.yaml.",
               },
               agentBackend: {
                 type: "string",
                 enum: ["gemini", "mock"],
                 description:
-                  "Agent backend for proposing repairs. Defaults to 'gemini'.",
+                  "'gemini' uses the model order in proofloop.yaml. 'mock' proposes nothing and is for tests.",
               },
               waitForCompletion: {
                 type: "boolean",
@@ -268,7 +266,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         {
           name: "proofloop_get_policy_decisions",
           description:
-            "Retrieve intercepted workspace operations, Safety-Proxy policy decisions (allow/deny/ask), and audit summaries.",
+            "Retrieve the edits the agent proposed, the policy decisions (allow/deny/ask), and audit summaries.",
           inputSchema: {
             type: "object",
             properties: {
@@ -298,7 +296,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         {
           name: "proofloop_get_proof_artifact",
           description:
-            "Retrieve the cryptographic or structural proof artifact, DecisionRecord JSON, and accepted git branch upon task completion.",
+            "Retrieve the proof, DecisionRecord JSON, and accepted git branch upon task completion.",
           inputSchema: {
             type: "object",
             properties: {
@@ -342,6 +340,10 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         );
       }
 
+      if (acceptStrategy !== undefined && acceptStrategy !== "branch" && acceptStrategy !== "apply-uncommitted") {
+        throw new McpError(ErrorCode.InvalidParams, "acceptStrategy must be branch or apply-uncommitted.");
+      }
+
       const sessionRegistry = getSessionRegistry();
       const session = sessionRegistry.registerProject(validatedRoot);
 
@@ -361,7 +363,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         },
         writeGlobs: config.write?.globs ?? ["**/*"],
         uncertainty: null,
-        acceptStrategy: (acceptStrategy as any) || config.accept || "branch",
+        acceptStrategy: acceptStrategy ?? config.accept,
       };
 
       let backend: AgentBackend | undefined;
@@ -382,7 +384,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
         session,
         contract,
         backend,
-        gateway: config.gateway ?? process.env.PROOFLOOP_GATEWAY ?? "safety-proxy",
+        gateway: config.gateway ?? "safety-proxy",
       });
 
       const task: TrackedTask = {
@@ -570,7 +572,7 @@ export function createProofLoopMcpServer(options?: ProofLoopMcpServerOptions): {
                   denied,
                   ask,
                 },
-                gateway: "safety-proxy",
+                gateway: run.gateway,
               },
               null,
               2,

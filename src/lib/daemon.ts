@@ -328,6 +328,7 @@ function publicRun(run: RunRecord): RunRecord {
     view: run.view,
     accepted: run.accepted,
     discarded: run.discarded,
+    gateway: run.gateway,
   };
 }
 

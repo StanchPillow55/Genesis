@@ -1,16 +1,12 @@
 // Throwaway probe: confirm the Gemini key + model actually respond.
-import { readFileSync } from "node:fs";
 import { GoogleGenAI } from "@google/genai";
 
-const envText = readFileSync("/Users/bradleyharaguchi/Downloads/SF Hacks/genesis/.env.local", "utf8");
-for (const line of envText.split("\n")) {
-  const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^"|"$/g, "");
-}
+const { loadModelSettings } = await import("../src/lib/model-env");
+loadModelSettings();
 
 const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
 const model = (process.env.GEMINI_MODEL || "gemini-3.8-flash").trim();
-console.log("apiKey prefix:", apiKey.slice(0, 6), "len:", apiKey.length);
+console.log("key set:", apiKey !== "");
 console.log("model:", model);
 
 const ai = new GoogleGenAI({ apiKey });

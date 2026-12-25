@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -10,6 +10,7 @@ import {
   validateProjectPath,
 } from "./ide-mcp-server";
 import type { AgentBackend } from "./agent";
+import { mcpText } from "./mcp-text";
 
 test("ProofLoop IDE MCP Server: Tool discovery and schema validation", async () => {
   const { server } = createProofLoopMcpServer();
@@ -43,15 +44,17 @@ test("ProofLoop IDE MCP Server: Tool discovery and schema validation", async () 
 });
 
 test("ProofLoop IDE MCP Server: Security boundaries and path authorization", async () => {
-  const allowedRoots = ["/Users/bradleyharaguchi/proofloop"];
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "mcp-roots-")));
+  const outside = await realpath(await mkdtemp(path.join(tmpdir(), "mcp-outside-")));
+  const allowedRoots = [root];
 
   // 1. Directory traversal rejected
   assert.throws(
-    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/../other", allowedRoots),
+    () => validateProjectPath(`${root}/../other`, allowedRoots),
     /Directory traversal detected/,
   );
   assert.throws(
-    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/sub/../../etc/passwd", allowedRoots),
+    () => validateProjectPath(`${root}/sub/../../etc/passwd`, allowedRoots),
     /Directory traversal detected/,
   );
 
@@ -61,13 +64,13 @@ test("ProofLoop IDE MCP Server: Security boundaries and path authorization", asy
     /Unauthorized project path/,
   );
   assert.throws(
-    () => validateProjectPath("/Users/bradleyharaguchi/Desktop", allowedRoots),
+    () => validateProjectPath(outside, allowedRoots),
     /Unauthorized project path/,
   );
 
   // 3. Non-existent path rejected
   assert.throws(
-    () => validateProjectPath("/Users/bradleyharaguchi/proofloop/nonexistent_dir_12345", allowedRoots),
+    () => validateProjectPath(path.join(root, "nonexistent"), allowedRoots),
     /Not a directory/,
   );
 
@@ -88,12 +91,12 @@ test("ProofLoop IDE MCP Server: Security boundaries and path authorization", asy
     () => validateProjectPath("/etc", ["/etc"]),
     /Access to sensitive system or credential path/,
   );
+  await rm(root, { recursive: true, force: true });
+  await rm(outside, { recursive: true, force: true });
 });
 
 test("ProofLoop IDE MCP Server: Lifecycle management (start, poll, status, cancel)", async () => {
-  // Create a minimal temporary git repo inside proofloop area
-  const baseDir = "/Users/bradleyharaguchi/proofloop/tmp_test_mcp_" + Date.now();
-  await mkdir(baseDir, { recursive: true });
+  const baseDir = await realpath(await mkdtemp(path.join(tmpdir(), "mcp-lifecycle-")));
 
   try {
     // Write minimal proofloop.yaml
@@ -103,6 +106,7 @@ test("ProofLoop IDE MCP Server: Lifecycle management (start, poll, status, cance
 agent:
   provider: gemini
 goal: "Sample test goal"
+gateway: none
 attempts: 2
 delete: deny
 accept: branch
@@ -133,7 +137,7 @@ write:
     };
 
     const { server } = createProofLoopMcpServer({
-      allowedRoots: ["/Users/bradleyharaguchi/proofloop"],
+      allowedRoots: [baseDir],
       mockBackend,
       autoAccept: false,
     });
@@ -153,17 +157,25 @@ write:
         },
       });
 
-      assert.ok(startRes.content && startRes.content.length > 0);
-      const startData = JSON.parse((startRes.content[0] as { text: string }).text);
+      const startData = JSON.parse(mcpText(startRes));
       assert.ok(startData.taskId, "taskId must be returned");
       const taskId = startData.taskId;
+      assert.equal(startData.goal, "Sample test goal");
+
+      await assert.rejects(
+        client.callTool({
+          name: "proofloop_start_verification",
+          arguments: { projectPath: baseDir, agentBackend: "mock", acceptStrategy: "inplace" },
+        }),
+        /acceptStrategy must be/,
+      );
 
       // 2. Poll task status
       const statusRes = await client.callTool({
         name: "proofloop_get_task_status",
         arguments: { taskId },
       });
-      const statusData = JSON.parse((statusRes.content[0] as { text: string }).text);
+      const statusData = JSON.parse(mcpText(statusRes));
       assert.equal(statusData.taskId, taskId);
       assert.ok(["running", "proved", "stopped"].includes(statusData.status));
 
@@ -172,16 +184,16 @@ write:
         name: "proofloop_list_tasks",
         arguments: {},
       });
-      const listData = JSON.parse((listRes.content[0] as { text: string }).text);
+      const listData = JSON.parse(mcpText(listRes));
       assert.ok(Array.isArray(listData.tasks));
-      assert.ok(listData.tasks.some((t: any) => t.taskId === taskId));
+      assert.ok(listData.tasks.some((t: { taskId: string }) => t.taskId === taskId));
 
       // 4. Query verifier results
       const verifierRes = await client.callTool({
         name: "proofloop_get_verifier_results",
         arguments: { taskId },
       });
-      const verifierData = JSON.parse((verifierRes.content[0] as { text: string }).text);
+      const verifierData = JSON.parse(mcpText(verifierRes));
       assert.equal(verifierData.taskId, taskId);
       assert.ok(Array.isArray(verifierData.checks));
 
@@ -190,16 +202,17 @@ write:
         name: "proofloop_get_policy_decisions",
         arguments: { taskId },
       });
-      const policyData = JSON.parse((policyRes.content[0] as { text: string }).text);
+      const policyData = JSON.parse(mcpText(policyRes));
       assert.equal(policyData.taskId, taskId);
       assert.ok(typeof policyData.summary.total === "number");
+      assert.equal(policyData.gateway, "none");
 
       // 6. Cancel task
       const cancelRes = await client.callTool({
         name: "proofloop_cancel_task",
         arguments: { taskId },
       });
-      const cancelData = JSON.parse((cancelRes.content[0] as { text: string }).text);
+      const cancelData = JSON.parse(mcpText(cancelRes));
       assert.equal(cancelData.taskId, taskId);
       assert.equal(cancelData.status, "stopped");
       assert.equal(cancelData.discarded, true);

@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
+import { mcpText } from "./mcp-text";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor configuration", async () => {
   const mcpScriptPath = path.resolve(process.cwd(), "src/mcp-server.ts");
-  const dogfoodProject = "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools";
+  const parent = await mkdtemp(path.join(os.tmpdir(), "mcp-stdio-"));
+  const allowedProject = path.join(parent, "allowed");
+  const siblingProject = path.join(parent, "sibling");
+  await mkdir(allowedProject);
+  await mkdir(siblingProject);
 
   const transport = new StdioClientTransport({
     command: "node",
@@ -15,7 +22,7 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
     env: {
       ...process.env,
       PROOFLOOP_GATEWAY: "safety-proxy",
-      PROOFLOOP_ALLOWED_PROJECTS: dogfoodProject,
+      PROOFLOOP_ALLOWED_PROJECTS: allowedProject,
     },
   });
 
@@ -41,8 +48,7 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
       name: "proofloop_list_tasks",
       arguments: {},
     });
-    assert.ok(listRes.content && listRes.content.length > 0);
-    const listData = JSON.parse((listRes.content[0] as { text: string }).text);
+    const listData = JSON.parse(mcpText(listRes));
     assert.ok(Array.isArray(listData.tasks));
 
     // 3. Test that unauthorized sibling project is rejected by stdio server
@@ -51,7 +57,7 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
         await client.callTool({
           name: "proofloop_start_verification",
           arguments: {
-            projectPath: "/Users/bradleyharaguchi/proofloop/safety-proxy",
+            projectPath: siblingProject,
           },
         });
       },
@@ -60,5 +66,6 @@ test("ProofLoop IDE MCP Server: Stdio protocol communication matching Cursor con
     );
   } finally {
     await client.close();
+    await rm(parent, { recursive: true, force: true });
   }
 });

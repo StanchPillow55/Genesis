@@ -12,6 +12,7 @@ export const REDACTED_ENV_VARS = new Set([
   "GOOGLE_API_KEY",
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
+  "PROOFLOOP_OPEN_API_KEY",
   "PROOFLOOP_TOKEN",
   "SIGN_PRIVATE_KEY",
   "DATABASE_URL",
@@ -24,7 +25,7 @@ export const REDACTED_ENV_VARS = new Set([
 ]);
 
 export function sanitizeEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = {};
+  const clean = {} as NodeJS.ProcessEnv;
   for (const [key, value] of Object.entries(env)) {
     if (REDACTED_ENV_VARS.has(key)) continue;
     if (value !== undefined) clean[key] = value;

@@ -1,21 +1,23 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { executeCommand } from "./command-choke";
+import { mcpText } from "./mcp-text";
+import { sanitizeEnvironment } from "./shell";
 import {
   createMemoryWorkspace,
   normalizeWorkspacePath,
   unifiedDiff,
   WorkspaceFault,
-  type CommandResult,
   type Grant,
-  type PolicyDecision,
   type PolicyEngine,
   type Workspace,
   type WorkspaceAction,
   type WorkspaceFile,
-  type WorkspaceResult,
+  type WorkspaceDenied,
 } from "./workspace";
 
 export type SafetyProxyWorkspaceOptions = {
@@ -36,6 +38,28 @@ export interface SafetyProxyWorkspace extends Workspace {
 }
 
 /**
+ * Where the Safety-Proxy checkout and its Python are: PROOFLOOP_SAFETY_PROXY_DIR, and
+ * PROOFLOOP_SAFETY_PROXY_PYTHON if it is not the checkout's own .venv.
+ */
+export function safetyProxyPaths(
+  options: Pick<SafetyProxyWorkspaceOptions, "pythonPath" | "safetyProxyDir"> = {},
+): { dir: string; python: string } {
+  const dir = options.safetyProxyDir ?? process.env.PROOFLOOP_SAFETY_PROXY_DIR;
+  if (!dir) {
+    throw new WorkspaceFault(
+      "The safety-proxy gateway is on, but PROOFLOOP_SAFETY_PROXY_DIR does not name a Safety-Proxy checkout.",
+    );
+  }
+  const root = path.resolve(dir);
+  const python =
+    options.pythonPath ?? process.env.PROOFLOOP_SAFETY_PROXY_PYTHON ?? path.join(root, ".venv/bin/python");
+  for (const needed of [path.join(root, "proxy/mcp_gateway.py"), python]) {
+    if (!existsSync(needed)) throw new WorkspaceFault(`The safety-proxy gateway needs ${needed}, which does not exist.`);
+  }
+  return { dir: root, python };
+}
+
+/**
  * Workspace mediated by the Safety-Proxy MCP Gateway.
  * Agent reads, writes, and deletes are routed through MCP tools and evaluated
  * fail-closed by Safety-Proxy. Verifier execution runs directly in the isolated root.
@@ -44,10 +68,15 @@ export async function createSafetyProxyWorkspace(
   options: SafetyProxyWorkspaceOptions,
 ): Promise<SafetyProxyWorkspace> {
   const root = path.resolve(options.root);
-  const pythonPath =
-    options.pythonPath ?? "/Users/bradleyharaguchi/proofloop/safety-proxy/.venv/bin/python";
-  const safetyProxyDir =
-    options.safetyProxyDir ?? "/Users/bradleyharaguchi/proofloop/safety-proxy";
+  const { dir: safetyProxyDir, python: pythonPath } = safetyProxyPaths(options);
+  const agentId = options.agentId ?? "proofloop-agent";
+
+  // Safety-Proxy denies an agent every tool its allowlist does not name. This run gets
+  // exactly the three it uses. JSON is valid YAML.
+  const allowlistDir = await mkdtemp(path.join(os.tmpdir(), "proofloop-allowlist-"));
+  const allowlistPath = path.join(allowlistDir, "allowlist.yaml");
+  const allowlist = { agents: [{ agent_id: agentId, allowed_tools: ["read_file", "write_file", "delete_file"] }] };
+  await writeFile(allowlistPath, JSON.stringify(allowlist), "utf8");
   const touched = new Map<string, { before: string | null }>();
 
   const transport = new StdioClientTransport({
@@ -62,14 +91,17 @@ export async function createSafetyProxyWorkspace(
       "--workspace-root",
       root,
       "--agent-id",
-      options.agentId ?? "proofloop-agent",
+      agentId,
       ...(options.disallowWrite ? ["--disallow-write"] : []),
       ...(options.disallowDelete ? ["--disallow-delete"] : []),
     ],
     env: {
-      ...process.env,
+      ...definedValues(sanitizeEnvironment()),
       PYTHONPATH: safetyProxyDir,
       OPA_ENABLED: "false",
+      // No safety model runs here, so Safety-Proxy's rules decide alone. Set it to true to deny instead.
+      FAIL_SAFE_DENY: process.env.FAIL_SAFE_DENY ?? "false",
+      AGENT_ALLOWLIST_PATH: allowlistPath,
       DATABASE_URL: `sqlite:///${path.join(safetyProxyDir, "decisions.db")}`,
     },
     cwd: safetyProxyDir,
@@ -80,7 +112,12 @@ export async function createSafetyProxyWorkspace(
     { capabilities: {} },
   );
 
-  await client.connect(transport);
+  try {
+    await client.connect(transport);
+  } catch (error) {
+    await rm(allowlistDir, { recursive: true, force: true });
+    throw error;
+  }
 
   const memory = createMemoryWorkspace({
     files: {},
@@ -104,10 +141,7 @@ export async function createSafetyProxyWorkspace(
           arguments: { path: full },
         });
         if (res.isError) {
-          const text =
-            res.content
-              ?.map((c) => (c.type === "text" ? c.text : ""))
-              .join("\n") || "";
+          const text = mcpText(res, "\n");
           if (text.includes("blocked by Safety-Proxy policy")) {
             return { ok: false, decision: "deny", action };
           }
@@ -116,9 +150,7 @@ export async function createSafetyProxyWorkspace(
           }
           throw new WorkspaceFault(`Gateway error reading ${gate.path}: ${text}`);
         }
-        const content =
-          res.content?.map((c) => (c.type === "text" ? c.text : "")).join("") ?? "";
-        return { ok: true, decision: "allow", value: content };
+        return { ok: true, decision: "allow", value: mcpText(res) };
       } catch (err) {
         if (err instanceof WorkspaceFault) throw err;
         throw new WorkspaceFault(`Failed to read ${gate.path} via MCP Gateway: ${String(err)}`);
@@ -212,6 +244,7 @@ export async function createSafetyProxyWorkspace(
       } catch {
         // ignore close errors
       }
+      await rm(allowlistDir, { recursive: true, force: true });
     },
   };
 }
@@ -220,7 +253,7 @@ function gatePath(
   policy: PolicyEngine,
   action: WorkspaceAction & { path: string },
   grant?: Grant,
-): { ok: true; path: string } | { ok: false; decision: "deny" | "ask"; action: WorkspaceAction } {
+): { ok: true; path: string } | WorkspaceDenied {
   let rel: string;
   try {
     rel = normalizeWorkspacePath(action.path);
@@ -233,6 +266,10 @@ function gatePath(
     return { ok: true, path: rel };
   }
   return { ok: false, decision, action: normalized };
+}
+
+function definedValues(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
 function resolveInside(root: string, rel: string): string {

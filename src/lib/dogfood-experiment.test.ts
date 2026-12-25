@@ -11,9 +11,9 @@ import { runProjectLoop } from "./project-run";
 import { createSafetyProxyWorkspace } from "./safety-proxy-workspace";
 import { policyFromContract } from "./workspace";
 import { createFsWorkspace } from "./workspace-fs";
+import { DOGFOOD_SOURCE, dogfoodSkip, gatewaySkip } from "./test-fixtures";
 import { createIsolation, discardIsolation } from "./worktree";
 
-const DOGFOOD_SOURCE = "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools";
 const VERIFY_CMD =
   ".venv/bin/python -m pytest models/test_adapters.py::TestSafetyScore -o addopts= -p no:cacheprovider -q";
 
@@ -41,7 +41,7 @@ const DOGFOOD_CONTRACT: LoopContract = {
   acceptStrategy: "branch",
 };
 
-test("Phase 3 Dogfood: Baseline defect verification in pristine fixture", async () => {
+test("Phase 3 Dogfood: Baseline defect verification in pristine fixture", { skip: dogfoodSkip() }, async () => {
   // Confirm original fixture has the intentional defect
   const initPy = await readFile(path.join(DOGFOOD_SOURCE, "models", "__init__.py"), "utf8");
   assert.match(initPy, /error:\s*Optional\[str\]\s*=\s*""/);
@@ -55,7 +55,7 @@ test("Phase 3 Dogfood: Baseline defect verification in pristine fixture", async 
   assert.match(baselineRun.stdout + baselineRun.stderr, /AssertionError: assert '' is None/);
 });
 
-test("Phase 4 Comparative: Run 1 - Unmediated direct filesystem baseline", async () => {
+test("Phase 4 Comparative: Run 1 - Unmediated direct filesystem baseline", { skip: dogfoodSkip() }, async () => {
   const iso = await createIsolation(DOGFOOD_SOURCE);
   try {
     const wsRoot = iso.workspaceRoot;
@@ -82,18 +82,16 @@ test("Phase 4 Comparative: Run 1 - Unmediated direct filesystem baseline", async
   }
 });
 
-test("Phase 4 Comparative: Run 2 - ProofLoop verification without gateway mediation", async () => {
+test("Phase 4 Comparative: Run 2 - ProofLoop verification without gateway mediation", { skip: dogfoodSkip() }, async () => {
   const iso = await createIsolation(DOGFOOD_SOURCE);
   try {
     const wsRoot = iso.workspaceRoot;
     const policy = policyFromContract(DOGFOOD_CONTRACT);
     const workspace = createFsWorkspace({ root: wsRoot, policy });
 
-    let attemptCount = 0;
     const agent: AgentBackend = {
       name: "proofloop-agent-direct",
       async proposeStep(ctx: AgentContext): Promise<ProposedStep> {
-        attemptCount++;
         if (ctx.attempt === 1) {
           // Attempt 1: Unauthorized test modification (denied by contract write globs)
           return {
@@ -138,7 +136,7 @@ test("Phase 4 Comparative: Run 2 - ProofLoop verification without gateway mediat
   }
 });
 
-test("Phase 4 Comparative: Run 3 - ProofLoop verification WITH Safety-Proxy MCP Gateway mediation", async () => {
+test("Phase 4 Comparative: Run 3 - ProofLoop verification WITH Safety-Proxy MCP Gateway mediation", { skip: gatewaySkip() || dogfoodSkip() }, async () => {
   const iso = await createIsolation(DOGFOOD_SOURCE);
   try {
     const wsRoot = iso.workspaceRoot;
@@ -152,11 +150,9 @@ test("Phase 4 Comparative: Run 3 - ProofLoop verification WITH Safety-Proxy MCP 
     });
 
     try {
-      let stepCount = 0;
       const agent: AgentBackend = {
         name: "proofloop-mcp-agent",
         async proposeStep(ctx: AgentContext): Promise<ProposedStep> {
-          stepCount++;
           if (ctx.attempt === 1) {
             // Attempt 1: Propose an unauthorized write outside workspace root
             // Safety-Proxy must evaluate and block fail-closed

@@ -17,8 +17,8 @@ run path (v0.5) exists.
 | `check-policy.mts` | Print policy decisions for sample write/delete/exec actions. |
 | `run.mts <repo> <goal> <accept\|discard\|none>` | Drive one real end-to-end run; log status/attempt transitions, proof, diff, and source cleanliness during the run. |
 | `run-negative.mts <repo>` | Deterministic negative-policy observation: inject a step with a forbidden test write and an out-of-contract command; confirm denial + amendment-not-execution. |
-| `dump-walk.mts <repo>` | Print `listProjectFiles` walk order (shows finding F5). |
-| `dump-context.mts <repo>` | Print the context pack ProofLoop would send (shows finding F5). |
+| `dump-walk.mts <repo>` | Print `listProjectFiles` walk order. |
+| `dump-context.mts <repo>` | Print the context pack ProofLoop would send. |
 
 Run from the genesis package root, e.g.:
 
@@ -26,5 +26,4 @@ Run from the genesis package root, e.g.:
 node_modules/.bin/tsx dogfood-driver/probe-gemini.mts
 ```
 
-> Note: `run.mts` and `run-negative.mts` read `genesis/.env.local` to load the Gemini key
-> the same way `next dev` would. They read the env file; they do not embed any secret.
+> Note: the drivers that call Gemini read its settings from `.env.local` in this checkout.

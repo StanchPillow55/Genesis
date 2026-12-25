@@ -6,14 +6,10 @@
 //
 // Usage: run.mts <repoRoot> <goal> <accept|discard|none> [maxWaitMs]
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 
 // Load .env.local the same way next dev would, so geminiCredentials() sees the key.
-const envText = readFileSync("/Users/bradleyharaguchi/Downloads/SF Hacks/genesis/.env.local", "utf8");
-for (const line of envText.split("\n")) {
-  const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-  if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^"|"$/g, "");
-}
+const { loadModelSettings } = await import("../src/lib/model-env");
+loadModelSettings();
 
 const { loadProjectConfig } = await import("../src/lib/project-config");
 const { compileForProject } = await import("../src/lib/project-compile");

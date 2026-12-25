@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const child = spawn(
   process.execPath,
-  ["--import", "tsx", path.join(root, "src/mcp-server.ts"), ...process.argv.slice(2)],
+  ["--import", import.meta.resolve("tsx"), path.join(root, "src/mcp-server.ts"), ...process.argv.slice(2)],
   { stdio: "inherit", cwd: process.cwd(), env: process.env },
 );
 

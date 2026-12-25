@@ -11,7 +11,7 @@ import { loadSeedProject } from "./sample-project";
 import type { ProjectSession } from "./session";
 import { policyFromContract, createMemoryWorkspace, type Workspace } from "./workspace";
 import { createFsWorkspace } from "./workspace-fs";
-import { createSafetyProxyWorkspace } from "./safety-proxy-workspace";
+import { createSafetyProxyWorkspace, safetyProxyPaths } from "./safety-proxy-workspace";
 import { acceptIsolation, createIsolation, discardIsolation, type Isolation } from "./worktree";
 
 export type RunRecord = {
@@ -20,6 +20,7 @@ export type RunRecord = {
   view: RunView;
   accepted: { strategy: string; branch: string | null } | null;
   discarded: boolean;
+  gateway: "safety-proxy" | "none";
 };
 
 type LiveRun = RunRecord & {
@@ -40,20 +41,25 @@ export async function startLocalRun(options: {
   backend?: AgentBackend;
   budgets?: { timeCeilingMs?: number; tokenCeiling?: number };
   critic?: Critic;
+  gateway?: "safety-proxy" | "none";
 }): Promise<RunRecord> {
   const contract: LoopContract = structuredClone(options.contract);
-  const isolation = options.session.kind === "project" ? await createIsolation(options.session.root) : null;
   const config = options.session.kind === "project" ? loadProjectConfig(options.session.root) : null;
   const useSafetyProxy =
     process.env.PROOFLOOP_GATEWAY === "safety-proxy" ||
     config?.gateway === "safety-proxy" ||
-    (options as { gateway?: string }).gateway === "safety-proxy";
+    options.gateway === "safety-proxy";
+  if (options.session.kind === "project" && useSafetyProxy) safetyProxyPaths(); // Fail before a worktree exists
+  const isolation = options.session.kind === "project" ? await createIsolation(options.session.root) : null;
 
   const workspace = isolation
     ? useSafetyProxy
       ? await createSafetyProxyWorkspace({
           root: isolation.workspaceRoot,
           policy: policyFromContract(contract),
+        }).catch(async (error: unknown) => {
+          await discardIsolation(isolation);
+          throw error;
         })
       : createFsWorkspace({
           root: isolation.workspaceRoot,
@@ -87,6 +93,7 @@ export async function startLocalRun(options: {
     },
     accepted: null,
     discarded: false,
+    gateway: isolation && useSafetyProxy ? "safety-proxy" : "none",
     contract,
     isolation,
     workspace,
@@ -131,7 +138,7 @@ export async function startLocalRun(options: {
     onUpdate: (view) => {
       run.view = view;
     },
-    listFiles: isolation ? () => listProjectFiles(isolation.workspaceRoot) : undefined,
+    listFiles: isolation ? (hints) => listProjectFiles(isolation.workspaceRoot, hints) : undefined,
     gitRevision: isolation?.baseRevision ?? null,
     budgets: options.budgets,
     critic: options.critic,
@@ -205,9 +212,7 @@ export async function acceptLocalRun(projectId: string, runId: string): Promise<
     throw new Error("This sample run stays in memory. There is no worktree to accept.");
   }
   if (run.isolation) {
-    if ((run.workspace as { close?: () => Promise<void> })?.close) {
-      await (run.workspace as { close: () => Promise<void> }).close().catch(() => {});
-    }
+    await run.workspace?.close?.().catch(() => {});
     const result = await acceptIsolation(run.isolation, {
       strategy: run.contract.acceptStrategy ?? "branch",
       slug: run.contract.goal,
@@ -226,9 +231,7 @@ export async function discardLocalRun(projectId: string, runId: string): Promise
     run.abort.abort();
     run.view = { ...run.view, status: "stopped", stopReason: null, approval: null };
   }
-  if ((run.workspace as { close?: () => Promise<void> })?.close) {
-    await (run.workspace as { close: () => Promise<void> }).close().catch(() => {});
-  }
+  await run.workspace?.close?.().catch(() => {});
   if (run.isolation) {
     await discardIsolation(run.isolation);
     run.isolation = null;
@@ -250,6 +253,7 @@ function publicRun(run: LiveRun): RunRecord {
     view: run.view,
     accepted: run.accepted,
     discarded: run.discarded,
+    gateway: run.gateway,
   };
 }
 

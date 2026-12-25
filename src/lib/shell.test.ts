@@ -12,6 +12,7 @@ test("sanitizeEnvironment redacts sensitive credentials, tokens, and library inj
     GOOGLE_API_KEY: "secret-google-key",
     ANTHROPIC_API_KEY: "secret-anthropic-key",
     OPENAI_API_KEY: "secret-openai-key",
+    PROOFLOOP_OPEN_API_KEY: "secret-open-model-key",
     PROOFLOOP_TOKEN: "secret-launch-token",
     SIGN_PRIVATE_KEY: "secret-sign-key",
     DATABASE_URL: "sqlite:///secret.db",
@@ -20,13 +21,14 @@ test("sanitizeEnvironment redacts sensitive credentials, tokens, and library inj
     DYLD_LIBRARY_PATH: "/tmp/evil-libs",
     OTHER_VAR: "allowed-value",
   };
-  const sanitized = sanitizeEnvironment(dirty);
+  const sanitized = sanitizeEnvironment(dirty as unknown as NodeJS.ProcessEnv);
   assert.equal(sanitized.PATH, "/bin:/usr/bin");
   assert.equal(sanitized.OTHER_VAR, "allowed-value");
   assert.equal(sanitized.GEMINI_API_KEY, undefined);
   assert.equal(sanitized.GOOGLE_API_KEY, undefined);
   assert.equal(sanitized.ANTHROPIC_API_KEY, undefined);
   assert.equal(sanitized.OPENAI_API_KEY, undefined);
+  assert.equal(sanitized.PROOFLOOP_OPEN_API_KEY, undefined);
   assert.equal(sanitized.PROOFLOOP_TOKEN, undefined);
   assert.equal(sanitized.SIGN_PRIVATE_KEY, undefined);
   assert.equal(sanitized.DATABASE_URL, undefined);

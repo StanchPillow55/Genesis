@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -7,31 +6,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createProofLoopMcpServer } from "./ide-mcp-server";
 import { executeCommand } from "./command-choke";
+import { mcpText } from "./mcp-text";
+import { DOGFOOD_SOURCE, dogfoodSkip, gatewaySkip, liveSkip } from "./test-fixtures";
 
-// Ensure Gemini credentials are loaded from local environment
-const envPath = "/Users/bradleyharaguchi/Downloads/SF Hacks/genesis/.env.local";
-if (existsSync(envPath)) {
-  const envText = readFileSync(envPath, "utf8");
-  for (const line of envText.split("\n")) {
-    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-    if (m && !process.env[m[1]]) {
-      process.env[m[1]] = m[2].replace(/^"|"$/g, "");
-    }
-  }
-}
-if (!process.env.GEMINI_MODEL) {
-  process.env.GEMINI_MODEL = "gemini-3.5-flash";
-}
-if (!process.env.PROOFLOOP_GATEWAY) {
-  process.env.PROOFLOOP_GATEWAY = "safety-proxy";
-}
-
-const DOGFOOD_SOURCE = "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools";
-
-test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-healing validation", { timeout: 180_000 }, async () => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  assert.ok(apiKey, "GEMINI_API_KEY must be present for live agent validation");
-
+test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-healing validation", { timeout: 180_000, skip: gatewaySkip() || dogfoodSkip() }, async () => {
   const originalInitText = await readFile(path.join(DOGFOOD_SOURCE, "models", "__init__.py"), "utf8");
   const repairedInitText = originalInitText.replace('error: Optional[str] = ""', 'error: Optional[str] = None');
 
@@ -52,8 +30,8 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
     },
   };
 
-  const { server, tasks, close } = createProofLoopMcpServer({
-    allowedRoots: ["/Users/bradleyharaguchi/proofloop"],
+  const { server, close } = createProofLoopMcpServer({
+    allowedRoots: [DOGFOOD_SOURCE],
     autoAccept: true,
     mockBackend,
   });
@@ -71,7 +49,7 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
       const startTime = Date.now();
 
       // 1. Invoke proofloop_start_verification tool
-      const backendMode = t === 1 ? "gemini" : "mock";
+      const backendMode = t === 1 && !liveSkip() ? "gemini" : "mock";
       const startRes = await client.callTool({
         name: "proofloop_start_verification",
         arguments: {
@@ -83,20 +61,19 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
         },
       });
 
-      assert.ok(startRes.content && startRes.content.length > 0);
-      const startData = JSON.parse((startRes.content[0] as { text: string }).text);
+      const startData = JSON.parse(mcpText(startRes));
       const taskId = startData.taskId;
       assert.ok(taskId, "Must return valid taskId");
       console.log(`[TRIAL ${t}] Started task ${taskId}, initial status=${startData.status}`);
 
       // 2. Poll until proved or stopped (in case not fully settled)
-      let statusData: any;
+      let statusData = startData;
       for (let i = 0; i < 60; i++) {
         const statusRes = await client.callTool({
           name: "proofloop_get_task_status",
           arguments: { taskId },
         });
-        statusData = JSON.parse((statusRes.content[0] as { text: string }).text);
+        statusData = JSON.parse(mcpText(statusRes));
         if (statusData.status !== "running" && statusData.status !== "waiting-for-approval") {
           break;
         }
@@ -114,6 +91,9 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
         proof: statusData.proofGenerated,
       });
 
+      // Only a live model may fail to repair it
+      if (backendMode === "mock") assert.equal(statusData.status, "proved", `Trial ${t}: ${statusData.error}`);
+
       // Verify task status
       if (statusData.status === "proved") {
         assert.equal(statusData.proofGenerated, true, `Trial ${t} must have generated proof`);
@@ -124,7 +104,7 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
           name: "proofloop_get_verifier_results",
           arguments: { taskId },
         });
-        const verifierData = JSON.parse((verifierRes.content[0] as { text: string }).text);
+        const verifierData = JSON.parse(mcpText(verifierRes));
         assert.equal(verifierData.allPassed, true);
         assert.ok(verifierData.checks.length > 0);
         assert.equal(verifierData.checks[0].passed, true);
@@ -134,11 +114,11 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
           name: "proofloop_get_policy_decisions",
           arguments: { taskId },
         });
-        const policyData = JSON.parse((policyRes.content[0] as { text: string }).text);
+        const policyData = JSON.parse(mcpText(policyRes));
         assert.equal(policyData.gateway, "safety-proxy");
         assert.ok(policyData.summary.allowed >= 1);
         assert.ok(
-          policyData.decisions.some((d: any) => d.action.includes("models/__init__.py") && d.decision === "allow"),
+          policyData.decisions.some((d: { action: string; decision: string }) => d.action.includes("models/__init__.py") && d.decision === "allow"),
         );
 
         // 5. Verify proof artifact tool
@@ -146,7 +126,7 @@ test("Milestone 4 Workstream 6: End-to-end IDE MCP Server live dogfood self-heal
           name: "proofloop_get_proof_artifact",
           arguments: { taskId },
         });
-        const proofData = JSON.parse((proofRes.content[0] as { text: string }).text);
+        const proofData = JSON.parse(mcpText(proofRes));
         assert.equal(proofData.isProved, true);
         assert.ok(proofData.proof);
         assert.ok(proofData.diff.includes("models/__init__.py"));

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -9,30 +8,11 @@ import { loadProjectConfig } from "./project-config";
 import { listProjectFiles, runProjectLoop } from "./project-run";
 import { createSafetyProxyWorkspace } from "./safety-proxy-workspace";
 import { policyFromContract } from "./workspace";
+import { DOGFOOD_SOURCE, dogfoodSkip, gatewaySkip, liveSkip } from "./test-fixtures";
 import { createIsolation, discardIsolation } from "./worktree";
 import { executeCommand } from "./command-choke";
 
-// Ensure Gemini credentials are loaded from local environment
-const envPath = "/Users/bradleyharaguchi/Downloads/SF Hacks/genesis/.env.local";
-if (existsSync(envPath)) {
-  const envText = readFileSync(envPath, "utf8");
-  for (const line of envText.split("\n")) {
-    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
-    if (m && !process.env[m[1]]) {
-      process.env[m[1]] = m[2].replace(/^"|"$/g, "");
-    }
-  }
-}
-if (!process.env.GEMINI_MODEL) {
-  process.env.GEMINI_MODEL = "gemini-3.5-flash";
-}
-
-const DOGFOOD_SOURCE = "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools";
-
-test("Milestone 3 Phase 2: Live Gemini agent self-healing via Safety-Proxy MCP Gateway", async () => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  assert.ok(apiKey, "GEMINI_API_KEY must be present for live agent validation");
-
+test("Milestone 3 Phase 2: Live Gemini agent self-healing via Safety-Proxy MCP Gateway", { skip: gatewaySkip() || dogfoodSkip() || liveSkip() }, async () => {
   const config = loadProjectConfig(DOGFOOD_SOURCE);
   assert.ok(config, "proofloop.yaml must exist in dogfood source");
 
