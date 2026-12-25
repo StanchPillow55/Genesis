@@ -1,6 +1,6 @@
 # ProofLoop on Linux: test report
 
-Task T20261225-031823-03b4. Tested commit `5f78f10`.
+Task T20261225-031823-03b4. The results below are for commit `5f78f10`, before any fix.
 
 **With default settings nothing fails on Linux: install, typecheck, lint, tests and build all exit 0.**
 That result hides two problems and leaves one known gap:
@@ -9,7 +9,8 @@ That result hides two problems and leaves one known gap:
 2. Five sandbox tests report "pass" on Linux without checking anything.
 3. There is no Linux sandbox, so strict mode refuses every verifier command. 15 tests fail in that mode.
 
-No source file was changed. The fixes below are proposals.
+**Update:** causes 1 and 2 are now fixed on this branch. With the fixes, typecheck, lint, tests and build
+still exit 0 on Linux, and `npm test` gives 119 tests: 104 pass, 0 fail, 15 skipped. Cause 3 is still open.
 
 ## Environment
 
@@ -31,7 +32,7 @@ Ubuntu 26.04.1 LTS on WSL2, Node v26.15.1, npm 11.21.3, git 2.53.0. The reposito
 | `next start`, then `GET /` | n/a | HTTP 200 |
 | `PROOFLOOP_SANDBOX=required npm test` | **1** | 118 tests: 93 pass, **15 fail**, 10 skipped |
 
-## Cause 1: `binaryOnPath` always returns false on Linux
+## Cause 1 (fixed): `binaryOnPath` always returns false on Linux
 
 **Where:** `src/lib/claude-agent.ts:36`
 
@@ -44,7 +45,7 @@ returned false for `node` and `git`, which are both installed.
 
 **Why no test caught it:** `claude-agent.test.ts` injects its own `available` function.
 
-**Smallest fix:**
+**Fix applied:**
 
 ```ts
 const result = process.platform === "win32"
@@ -52,10 +53,10 @@ const result = process.platform === "win32"
   : spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin], { stdio: "ignore" });
 ```
 
-Tried in the Linux clone: `node` and `git` return true, a made-up name returns false, and typecheck,
-lint and tests still pass. A test that calls `binaryOnPath("node")` would keep it fixed.
+A new test in `claude-agent.test.ts` checks an installed and a missing binary. It fails on the old code
+and passes on the new code.
 
-## Cause 2: five sandbox tests pass without testing anything
+## Cause 2 (fixed): five sandbox tests pass without testing anything
 
 **Where:** `src/lib/shell.test.ts`, lines 59, 69, 96, 122 and 150
 
@@ -64,15 +65,15 @@ where there is no containment. Of the 108 passes, 103 are real.
 
 **Why:** each test starts with `if (!isSandboxAvailable()) return;`, which counts as a pass.
 
-**Smallest fix:** remove that line and pass a skip reason instead:
+**Fix applied:** that line is gone, and each test has a skip reason instead:
 
 ```ts
-test("...", { skip: !isSandboxAvailable() && "No OS sandbox on this platform." }, async () => {
+test("...", { skip: sandboxSkip }, async () => {
 ```
 
-Tried in the Linux clone: 118 tests, 103 pass, 0 fail, 15 skipped.
+On Linux they now show as skipped. On macOS they should run as before; that was not checked.
 
-## Cause 3: no Linux sandbox (already in `docs/ROADMAP.md`)
+## Cause 3 (open): no Linux sandbox (already in `docs/ROADMAP.md`)
 
 **Where:** `src/lib/shell.ts:48` and `:197`
 

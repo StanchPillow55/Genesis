@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { compileWithFallback, PRESET_GOAL } from "./contract";
-import { CLAUDE_CAPABILITIES, createClaudeCodeBackend } from "./claude-agent";
+import { binaryOnPath, CLAUDE_CAPABILITIES, createClaudeCodeBackend } from "./claude-agent";
 
 test("the Claude Code adapter degrades when the binary is missing and does not get a shell", async () => {
   assert.equal(CLAUDE_CAPABILITIES.write, true);
@@ -40,6 +40,11 @@ test("the Claude Code adapter degrades when the binary is missing and does not g
   assert.equal(step.rationale, "Replace the marker.");
   assert.match(prompt, /context pack v1/);
   assert.equal(prompt.includes("transcript"), false);
+});
+
+test("binaryOnPath finds an installed binary and rejects a missing one", () => {
+  assert.equal(binaryOnPath("node"), true);
+  assert.equal(binaryOnPath("proofloop-no-such-binary"), false);
 });
 
 function context() {
