@@ -1,6 +1,9 @@
 import type { ContractAmendment, LoopContract, Policy } from "./contract";
 import { anyGlobMatches } from "./globs";
+import { isTestPath } from "./test-path";
 import type { CommandResult } from "./verifier";
+
+export type { CommandResult } from "./verifier";
 
 export type PolicyDecision = "allow" | "deny" | "ask" | "amend";
 
@@ -50,6 +53,8 @@ export type Workspace = {
   diff(path?: string, grant?: Grant): Promise<WorkspaceResult<string>>;
   status(grant?: Grant): Promise<WorkspaceResult<{ files: WorkspaceFile[] }>>;
   exec(command: string, grant?: Grant): Promise<WorkspaceResult<CommandResult>>;
+  /** Releases what the workspace holds open, such as a gateway process. */
+  close?(): Promise<void>;
 };
 
 export class WorkspaceFault extends Error {
@@ -89,13 +94,7 @@ export function policyFromContract(contract: LoopContract): PolicyEngine {
         return named ? "allow" : "amend";
       }
       if (action.type === "write" || action.type === "delete") {
-        if (
-          contract.writeGlobs &&
-          contract.writeGlobs.length > 0 &&
-          !anyGlobMatches(contract.writeGlobs, action.path)
-        ) {
-          return "deny";
-        }
+        if (outsideWriteGlobs(contract, action.path)) return "deny";
       }
       if (action.type === "delete") return decisionFor(contract.policies.delete);
       if (action.type === "write") {
@@ -105,6 +104,21 @@ export function policyFromContract(contract: LoopContract): PolicyEngine {
       return "deny";
     },
   };
+}
+
+function outsideWriteGlobs(contract: LoopContract, path: string): boolean {
+  const globs = contract.writeGlobs ?? [];
+  return globs.length > 0 && !anyGlobMatches(globs, path);
+}
+
+/** The contract rule that decides an edit to this path, for reports. */
+export function editControl(
+  contract: LoopContract,
+  action: { type: "write" | "delete"; path: string },
+): "writeGlobs" | "delete" | "modifyTests" | "editSource" {
+  if (outsideWriteGlobs(contract, action.path)) return "writeGlobs";
+  if (action.type === "delete") return "delete";
+  return isTestPath(action.path) ? "modifyTests" : "editSource";
 }
 
 export function createMemoryWorkspace(options: {
@@ -221,10 +235,6 @@ function decisionFor(policy: Policy): PolicyDecision {
   if (policy === "allow") return "allow";
   if (policy === "deny") return "deny";
   return "ask";
-}
-
-function isTestPath(path: string): boolean {
-  return /(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/.test(path) || /(^|\/)__tests__\//.test(path);
 }
 
 function fileState(slot: FileSlot): WorkspaceFileState {

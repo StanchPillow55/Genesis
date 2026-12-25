@@ -9,6 +9,7 @@ import {
   type Grant,
   type PolicyEngine,
   type Workspace,
+  type WorkspaceDenied,
   type WorkspaceAction,
   type WorkspaceFile,
   type WorkspaceResult,
@@ -164,7 +165,7 @@ function gatePath(
   policy: PolicyEngine,
   action: WorkspaceAction & { path: string },
   grant?: Grant,
-): { ok: true; path: string } | { ok: false; decision: "deny" | "ask"; action: WorkspaceAction } {
+): { ok: true; path: string } | WorkspaceDenied {
   let rel: string;
   try {
     rel = normalizeWorkspacePath(action.path);

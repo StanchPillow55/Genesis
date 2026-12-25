@@ -33,7 +33,7 @@ export async function runHeadless(options: {
 }): Promise<HeadlessResult> {
   const root = canonicalizeRoot(options.root);
   const config = loadProjectConfig(root);
-  let owned: DaemonHandle | null = null;
+  let owned = null as DaemonHandle | null;
   try {
     const endpoint = options.daemon ?? (await ownDaemon());
     const client = createDaemonClient(endpoint);

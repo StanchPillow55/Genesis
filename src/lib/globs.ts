@@ -24,6 +24,8 @@ export function globMatches(glob: string, file: string): boolean {
   return new RegExp(`^${source}$`).test(file);
 }
 
+/** A glob that starts with "!" excludes what it matches, wherever it is in the list. */
 export function anyGlobMatches(globs: string[], file: string): boolean {
-  return globs.some((glob) => globMatches(glob, file));
+  if (globs.some((glob) => glob.startsWith("!") && globMatches(glob.slice(1), file))) return false;
+  return globs.some((glob) => !glob.startsWith("!") && globMatches(glob, file));
 }

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { agentRoute, initProject, loadProjectConfig, parseProjectConfig, suggestProjectConfig } from "./project-config";
+import { agentRoute, initProject, loadProjectConfig, parseProjectConfig, serializeProjectConfig, suggestProjectConfig } from "./project-config";
 
 test("init suggests npm test from package.json and does not infer at runtime", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "proofloop-init-"));
@@ -140,3 +140,18 @@ delete: require-approval
 attempts: 4
 accept: branch
 `;
+
+test("goal and gateway survive a round trip", () => {
+  const parsed = parseProjectConfig(`version: 1
+agent: { provider: local }
+verify: { commands: ["npm test"] }
+write: { globs: ["src/**", "!src/**/*.test.ts"] }
+delete: deny
+attempts: 2
+accept: branch
+gateway: none
+goal: Make the tests pass
+`);
+  assert.equal(parsed.goal, "Make the tests pass");
+  assert.deepEqual(parseProjectConfig(serializeProjectConfig(parsed)), parsed);
+});

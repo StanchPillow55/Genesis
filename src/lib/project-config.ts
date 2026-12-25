@@ -28,6 +28,8 @@ export type ProjectConfig = {
   budgets: RunBudgets;
   workflow: Workflow | null;
   gateway?: "safety-proxy" | "none";
+  /** Used by the MCP server when a request names no goal. */
+  goal?: string;
 };
 
 const FILE_NAME = "proofloop.yaml";
@@ -86,6 +88,7 @@ export function parseProjectConfig(text: string, filename = FILE_NAME): ProjectC
     ...(record.gateway === "safety-proxy" || record.gateway === "none"
       ? { gateway: record.gateway as "safety-proxy" | "none" }
       : {}),
+    ...(typeof record.goal === "string" && record.goal.trim() ? { goal: record.goal.trim() } : {}),
   };
 }
 
@@ -100,6 +103,8 @@ export function serializeProjectConfig(config: ProjectConfig): string {
     accept: config.accept,
     ...(config.budgets ? { budgets: config.budgets } : {}),
     ...(config.workflow ? { workflow: config.workflow } : {}),
+    ...(config.gateway ? { gateway: config.gateway } : {}),
+    ...(config.goal ? { goal: config.goal } : {}),
   });
 }
 

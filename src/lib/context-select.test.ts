@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { selectContext } from "./context-select";
+import { listProjectFiles } from "./project-run";
 
 test("context prefers verifier paths, then edits, then the goal, under the caps", () => {
   const files = [
@@ -43,4 +47,32 @@ test("a large tree still stops at 40 files and 50KB", () => {
   assert.ok(selected.length <= 40);
   assert.ok(selected.reduce((sum, file) => sum + file.contents.length, 0) <= 50_000);
   assert.equal(selected.at(-1)?.path, "proofloop-manifest.txt");
+});
+
+test("a source file next to the failing test survives a large repo", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "context-large-"));
+  try {
+    await mkdir(path.join(root, "aaa"));
+    await mkdir(path.join(root, "models"));
+    await Promise.all(
+      Array.from({ length: 700 }, (_, index) => writeFile(path.join(root, "aaa", `${index}.md`), "x".repeat(2_000))),
+    );
+    await writeFile(path.join(root, "models", "score.py"), "error = ''\n");
+    await writeFile(path.join(root, "models", "test_score.py"), "assert error is None\n");
+    const hints = {
+      goal: "all tests pass",
+      verifierOutput: "FAILED models/test_score.py::test_error",
+      changedPaths: [],
+      writeGlobs: ["models/**", "!**/test_*.py"],
+    };
+    const unhinted = await listProjectFiles(root);
+    assert.equal(unhinted.some((file) => file.path === "models/score.py"), false);
+    const selected = selectContext({ ...hints, files: await listProjectFiles(root, hints) });
+    assert.deepEqual(
+      selected.slice(0, 2).map((file) => file.path),
+      ["models/test_score.py", "models/score.py"],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -179,7 +179,7 @@ function jsonRequest(projectId: string, body: unknown): Request {
   return new Request("http://127.0.0.1:38471/api/isolations", {
     method: "POST",
     headers,
-    body: JSON.stringify({ ...body, projectId }),
+    body: JSON.stringify({ ...(body as object), projectId }),
   });
 }
 

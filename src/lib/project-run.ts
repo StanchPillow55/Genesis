@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AgentBackend, ProposedAction } from "./agent";
 import { createDeterministicCritic, type Critic, type CriticVerdict } from "./critic";
-import { selectContext } from "./context-select";
+import { rankPaths, selectContext, type ContextHints } from "./context-select";
 import { createDecisionRecord, type DecisionRecord } from "./decision-record";
 import { DEFAULT_TIME_CEILING_MS, DEFAULT_TOKEN_CEILING } from "./project-config";
 import {
@@ -32,9 +32,13 @@ import {
 import type { CheckResult, VerifierReport } from "./verifier";
 import { verifySignup } from "./verifier";
 import { verifyWithWorkspace } from "./verify-run";
-import type { Workspace } from "./workspace";
+import { editControl, type Workspace } from "./workspace";
 
 const SKIP = new Set(["node_modules", ".git", ".next", ".venv", "venv", "coverage", "dist", ".github", "docs"]);
+
+const MAX_PATHS = 20_000;
+const MAX_READ = 500;
+const MAX_FILE_BYTES = 50_000;
 
 export type PolicyDecisionRecord = {
   action: string;
@@ -80,9 +84,26 @@ export function emptyRunView(contract: LoopContract): RunView {
   };
 }
 
-export async function listProjectFiles(root: string): Promise<{ path: string; contents: string }[]> {
+/**
+ * Reads up to MAX_READ text files. With hints, the files most likely to matter are read
+ * first, so a large repo cannot push the file that needs the fix past the cap.
+ */
+export async function listProjectFiles(
+  root: string,
+  hints?: ContextHints,
+): Promise<{ path: string; contents: string }[]> {
+  const paths: string[] = [];
+  await walk(root, "", paths);
   const files: { path: string; contents: string }[] = [];
-  await walk(root, "", files);
+  for (const file of hints ? rankPaths(paths, hints) : paths) {
+    if (files.length >= MAX_READ) break;
+    const full = path.join(root, file);
+    const size = await stat(full).then((info) => info.size, () => Infinity);
+    if (size > MAX_FILE_BYTES) continue;
+    const contents = await readFile(full, "utf8").catch(() => null);
+    if (contents === null || contents.includes("\u0000")) continue;
+    files.push({ path: file, contents });
+  }
   return files;
 }
 
@@ -95,7 +116,7 @@ export async function runProjectLoop(options: {
   waitResume: () => Promise<void>;
   waitApproval: (request: ApprovalRequest) => Promise<"allow" | "deny">;
   onUpdate: (view: RunView) => void;
-  listFiles?: () => Promise<{ path: string; contents: string }[]>;
+  listFiles?: (hints: ContextHints) => Promise<{ path: string; contents: string }[]>;
   critic?: Critic;
   gitRevision?: string | null;
   recordId?: string;
@@ -143,13 +164,14 @@ export async function runProjectLoop(options: {
     view.structured = publicRunState(state);
     publish();
 
-    const listed = options.listFiles ? await options.listFiles() : await filesFromWorkspace(workspace);
-    const selected = selectContext({
+    const hints: ContextHints = {
       goal: contract.goal,
-      verifierOutput: verifierFailure ?? "",
+      verifierOutput: [verifierFailure ?? "", ...contract.verifier.commands.map((entry) => (entry.type === "shell" ? entry.command : ""))].join("\n"),
       changedPaths: [...filesChanged],
-      files: listed,
-    });
+      writeGlobs: contract.writeGlobs,
+    };
+    const listed = options.listFiles ? await options.listFiles(hints) : await filesFromWorkspace(workspace);
+    const selected = selectContext({ ...hints, files: listed });
     const pack = buildContextPack(state, selected, 8_000);
     tokensConsumed += pack.estimatedTokens;
     const overTokens = stopForBudget("token");
@@ -381,7 +403,7 @@ export async function runProjectLoop(options: {
     if (decision === "deny") {
       blocked.push({
         file: action.path,
-        policy: action.type === "delete" ? "delete" : isTestPath(action.path) ? "modifyTests" : "editSource",
+        policy: editControl(contract, action),
         reason: `${action.type} ${action.path} was denied.`,
       });
       const denied = {
@@ -435,7 +457,7 @@ export async function runProjectLoop(options: {
         view.policyDecisions.push(denied);
         blocked.push({
           file: action.path,
-          policy: "delete",
+          policy: "gateway",
           reason: `delete ${action.path} was blocked by gateway policy.`,
         });
         state = recordPolicy(state, denied, at());
@@ -455,7 +477,7 @@ export async function runProjectLoop(options: {
         view.policyDecisions.push(denied);
         blocked.push({
           file: action.path,
-          policy: isTestPath(action.path) ? "modifyTests" : "editSource",
+          policy: "gateway",
           reason: `write ${action.path} was blocked by gateway policy.`,
         });
         state = recordPolicy(state, denied, at());
@@ -498,21 +520,14 @@ async function filesFromWorkspace(workspace: Workspace): Promise<{ path: string;
   return files;
 }
 
-async function walk(root: string, prefix: string, files: { path: string; contents: string }[]): Promise<void> {
-  if (files.length >= 500) return;
+async function walk(root: string, prefix: string, paths: string[]): Promise<void> {
   const entries = await readdir(path.join(root, prefix), { withFileTypes: true });
   for (const entry of entries) {
-    if (files.length >= 500) return;
+    if (paths.length >= MAX_PATHS) return;
     if (SKIP.has(entry.name)) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      await walk(root, relative, files);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const contents = await readFile(path.join(root, relative), "utf8").catch(() => null);
-    if (contents === null || contents.includes("\u0000") || contents.length > 50_000) continue;
-    files.push({ path: relative, contents });
+    if (entry.isDirectory()) await walk(root, relative, paths);
+    else if (entry.isFile()) paths.push(relative);
   }
 }
 
@@ -528,10 +543,6 @@ function checksFromReport(report: VerifierReport): CheckResult[] {
         ? "Exited 0."
         : `Exited ${entry.exitCode}.${entry.stderr ? ` ${entry.stderr}` : ""}`,
   }));
-}
-
-function isTestPath(file: string): boolean {
-  return /(^|\/)[^/]+\.(test|spec)\.[cm]?[jt]sx?$/.test(file) || file.includes("__tests__/");
 }
 
 function cloneView(view: RunView): RunView {
