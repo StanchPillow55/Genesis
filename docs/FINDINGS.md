@@ -1,19 +1,18 @@
 # ProofLoop Findings (from v0.1.1 dogfood)
 
-Tracked issues discovered during the v0.1.1 dogfood ([`docs/DOGFOODING.md`](DOGFOODING.md)).
-These were **observed, not fixed** — each is a candidate for a separate change. Ordered by
-priority. IDs match the finding IDs in the dogfooding report.
+Problems found while using ProofLoop on real repositories ([`DOGFOODING.md`](DOGFOODING.md)).
+**F1 to F6 are now fixed.** The sections below the table record what was observed at the time.
 
-When a GitHub issue is filed for one of these, add its link in the "Issue" column.
+| ID | Area | Problem | Fix |
+|----|------|---------|-----|
+| F5 | context selection | Irrelevant files on large repos | Files are ranked before the read limit: named by the verifier, changed, named in the goal, then neighbours and writable files |
+| F3 | model reliability | No retry on Gemini 503s | Two more tries with a wait, and a fallback model |
+| F1 | policy | "Don't touch the tests" was ignored for projects | The limit in the goal sentence now applies |
+| F6 | policy | Python tests not protected, no glob negation | Test files are recognized in Python, Go and test folders; `!` excludes |
+| F4 | reporting | Blocked edits named the wrong rule | The report names `writeGlobs`, `modifyTests`, `editSource`, `delete` or `gateway` |
+| F2 | reporting | "No model key is set" shown with a key set | The note says no model was used |
 
-| ID | Severity | Area | Summary | Issue |
-|----|----------|------|---------|-------|
-| F5 | High | context selection | Bounded-but-irrelevant context on large repos | _unfiled_ |
-| F3 | Medium | model reliability | No retry/backoff on Gemini 503s | _unfiled_ |
-| F1 | Medium | policy semantics | `modifyTests`/`editSource` hardcoded `allow` | _unfiled_ |
-| F6 | Medium | policy / globs | Python test paths not auto-protected; no glob negation | _unfiled_ |
-| F4 | Low | reporting | Blocked-action label names the wrong policy | _unfiled_ |
-| F2 | Low | reporting | "No model key is set" note shown when a key is set | _unfiled_ |
+The fixes are covered by tests with scripted models. They have not been run against live Gemini.
 
 ---
 
@@ -109,9 +108,8 @@ When a GitHub issue is filed for one of these, add its link in the "Issue" colum
 ## Related, tracked elsewhere (not in the table above)
 
 - **Sandbox gap** (dogfooding report §6): verifier commands run with full user privileges;
-  the worktree isolates source-control state, not the machine. This is the planned **v0.2**
-  work (sandbox beneath `src/lib/command-choke.ts`), not a bug to file — see `README.md`
-  "Security boundaries (current)" and `docs/ROADMAP.md`.
+  the worktree isolates source-control state, not the machine. Since then macOS has a sandbox;
+  Linux and Windows do not. See "Security boundaries" in `README.md`.
 - **Infra-coupling / verifier discovery** (dogfooding report §5): `proofloop init` writes
   `pytest` for Python repos, which on an infra-heavy repo drags in the full stack; there is
   no help for discovering an infra-free subset. Candidate for the config/`init`

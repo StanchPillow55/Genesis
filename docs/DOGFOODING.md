@@ -316,7 +316,7 @@ execution; today it is a pass-through to a normal child process.
 
 ```bash
 # From the genesis package root (so Node resolves @google/genai and src/lib):
-cd "/Users/bradleyharaguchi/Downloads/SF Hacks/genesis"
+cd "~/Downloads/SF Hacks/genesis"
 
 # Confirm the model is live:
 node_modules/.bin/tsx dogfood-driver/probe-gemini.mts

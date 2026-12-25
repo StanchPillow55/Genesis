@@ -23,6 +23,12 @@
 # misc
 .DS_Store
 *.pem
+*.key
+private_keys.json
+credentials.json
+service-account.json
+.venv/
+__pycache__/
 
 # debug
 npm-debug.log*

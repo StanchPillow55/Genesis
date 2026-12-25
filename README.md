@@ -6,58 +6,28 @@ The model proposes a loop contract. The harness owns termination. Nothing is mar
 
 The sample fixture is a community-event signup checker with a weak password rule. Username, password, and email checks execute in an isolated VM context running the controlled demo fixture.
 
-## Status and roadmap
+## Status
 
-**v0.1 (today).** A goal becomes a controlled agent run with externally verified
-completion on a local repo: compile a contract from `proofloop.yaml` + goal → isolate a
-git worktree → run the model loop → gate every file write and out-of-contract command
-against the contract → stop only when the configured verifier proves success (a proof
-object), then Accept (a `proofloop/<short>-<slug>` branch) or Discard. Unit suite 55/55.
-A v0.1.1 dogfood against a toy repo and a real Python repo
-([`docs/DOGFOODING.md`](docs/DOGFOODING.md)) confirmed the guards survive the real
-UI → model → harness → filesystem → verifier path: worktree isolation, write-policy
-denial, out-of-contract command gating, and proof-gated termination (including the correct
-*refusal* to claim completion when the model failed or the verifier never passed).
+ProofLoop v0.1 works on local repositories. It compiles a contract from `proofloop.yaml` and a
+goal, runs the model in a separate git worktree, checks every edit and command against the
+contract, and stops with a proof only when the verifier commands exit 0. You then accept the
+result as a branch or discard it.
 
-Sequence (direction, not dates; full detail in [`docs/ROADMAP.md`](docs/ROADMAP.md)):
+It can be driven from the browser, `proofloop run`, the daemon, a VS Code view, or an editor that
+speaks MCP. Runs are kept in memory; only the proof files survive a restart.
+[`docs/ROADMAP.md`](docs/ROADMAP.md) says what is planned, and [`docs/FINDINGS.md`](docs/FINDINGS.md)
+lists the problems found by using it on real repositories.
 
-- **v0.1.1 — dogfood.** Prove the guards on real repos; record findings. *Done; see
-  `docs/DOGFOODING.md`.* The dogfood reordered priorities: **context selection** on large
-  repos is now the top correctness gap (see roadmap note below).
-- **v0.2 — sandbox + persistent run DB.** Put a real sandbox beneath the command choke
-  point; persist runs/proofs so history survives restarts.
-- **v0.3 — agent adapters + role handoffs.** More than one backend; structured handoffs
-  between roles (e.g. implementer / reviewer).
-- **v0.4 — MCP + generic action/verifier interfaces.** Generalize the current
-  write/delete/shell actions and shell verifiers into pluggable **action** and **verifier**
-  interfaces, with MCP as the connector layer. ProofLoop keeps owning contract, policy,
-  state, and proof; MCP owns connectivity.
-- **v0.5 — daemon + triggers.** Run headlessly, triggered by events, not just a browser.
-- **v0.6 — workflow templates.** Reusable contracts for common goals.
-- **v0.7 — knowledge/state layer.** Carry learned context across runs.
-- **v1.0 — unified runtime.** The above as one coherent runtime.
+### Security boundaries
 
-> **Dogfood-driven priority:** context selection (`src/lib/project-run.ts`
-> `listProjectFiles` + `src/lib/context-select.ts`) currently walks a repo alphabetically
-> and caps at 40 files, so on a large repo the model can receive bounded-but-irrelevant
-> files and never see the source it must change. This is tracked as the top pre-v0.2
-> correctness fix. See `docs/DOGFOODING.md` finding **F5**.
-
-### Security boundaries (current)
-
-- **The worktree isolates source-control state, not the machine.** A run happens in a
-  detached git worktree, so the original working tree is never touched and bad edits are
-  thrown away on Discard. But that is a *VCS* boundary, not a *system* boundary.
-- **Verifier commands run with full user privileges.** Shell verifiers execute as the user
-  who launched ProofLoop — same filesystem, network, SSH keys, and other repos. There is no
-  process/filesystem/network sandbox today.
-- **A sandbox beneath the command choke point is the next mandatory step.**
-  `src/lib/command-choke.ts` is deliberately the single place every verifier shell starts;
-  a sandbox wraps there. This must land (v0.2) **before** ProofLoop runs untrusted repos.
-- **MCP is the planned connector layer (v0.4), not the trust boundary.** ProofLoop keeps
-  owning the contract, policy, run state, and proof; MCP only provides connectivity. The
-  generalized **Contract → action → verifier** model (pluggable actions and verifiers behind
-  stable interfaces) is the v0.4 generalization of today's write/delete/shell + shell-exit-0.
+- **The worktree protects your source tree, not your machine.** Bad edits disappear on Discard.
+- **On macOS, verifier commands run in a sandbox** (`sandbox-exec`). They have no network, cannot
+  write to your home folder outside the worktree, and cannot read `~/.ssh`, `~/.aws`, `~/.gemini`,
+  `~/.gnupg`, `~/.config/gh` or `~/.netrc`. They can read everything else you can. Model keys are
+  removed from their environment.
+- **On Linux and Windows there is no sandbox.** Commands run with your full privileges. Set
+  `PROOFLOOP_SANDBOX=required` to refuse to run them instead. Do not run untrusted repositories there.
+- **MCP connects editors. It is not a trust boundary.** ProofLoop owns the contract, policy and proof.
 
 ## Run
 
@@ -90,7 +60,14 @@ agent:
   fallback: open     # tried when the provider is unset or its call fails
 ```
 
-`agent.provider: open` with `agent.fallback: gemini` tries the open model first. `fallback: local` skips the other model. The local compiler is still last when both model calls fail. A command the model infers does not replace the config. Compiling a project goal uses that file for the verifier, write policy, and attempt limit. A configured model only turns the sentence into the goal and uncertainty. The sample session still compiles to the signup fixture. An unclear sentence still sets uncertainty.
+In `write.globs`, an entry that starts with `!` excludes files, wherever it is in the list. Quote it, because `!` has a meaning in YAML:
+
+```yaml
+write:
+  globs: ["models/**", "!models/test_*.py"]
+```
+
+`agent.provider: open` with `agent.fallback: gemini` tries the open model first. `fallback: local` skips the other model. The local compiler is still last when both model calls fail. A command the model infers does not replace the config. Compiling a project goal uses that file for the verifier, write policy, and attempt limit. A configured model only turns the sentence into the goal and uncertainty. A limit in your own sentence, such as "don't touch the tests", also applies. The sample session still compiles to the signup fixture. An unclear sentence still sets uncertainty.
 
 `open` and `ui` canonicalize the directory, register a `ProjectSession`, start the server on `127.0.0.1`, and open the browser. Each launch creates a token and injects it into the page. `/api/agent`, `/api/verify`, `/api/exec`, and `/api/session` reject a missing token with 401 and a bad origin or unknown project id with 403. Those routes resolve the directory from the project id. A path in the request body is ignored. The sample signup project stays available as its own session.
 
@@ -106,7 +83,7 @@ Model endpoints, in `.env.local` (gitignored, never commit it). Compile and `Age
 # Gemini. Tried first unless proofloop.yaml names another provider.
 GEMINI_API_KEY=your-key
 # or GOOGLE_API_KEY=your-key
-# GEMINI_MODEL=gemini-3.8-flash
+# GEMINI_MODEL=gemini-3.5-flash
 
 # Open model. Any OpenAI-compatible chat completions server.
 # Local Ollama needs no Google account and no Gemini key:
@@ -135,7 +112,7 @@ When `PROOFLOOP_DAEMON_URL` is unset, `proofloop run` starts proofloopd on `127.
 
 Accept defaults to a `proofloop/...` branch. The checkout you started from stays clean. `--accept apply-uncommitted` is the opt-in that copies the diff back. A run that does not prove discards the worktree.
 
-The model order is the block above. Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL`, default `gemini-3.8-flash`) runs first when a key is set. Then the OpenAI-compatible endpoint at `PROOFLOOP_OPEN_BASE_URL`, model `PROOFLOOP_OPEN_MODEL` (default `llama3.1` only when that base URL is set), with optional `PROOFLOOP_OPEN_API_KEY`. The Gemini key is never sent to the open endpoint. `agent.provider: open` tries the open model first. A failed model call stays a failure.
+The model order is the block above. Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`, model `GEMINI_MODEL`, default `gemini-3.5-flash`) runs first when a key is set. Then the OpenAI-compatible endpoint at `PROOFLOOP_OPEN_BASE_URL`, model `PROOFLOOP_OPEN_MODEL` (default `llama3.1` only when that base URL is set), with optional `PROOFLOOP_OPEN_API_KEY`. The Gemini key is never sent to the open endpoint. `agent.provider: open` tries the open model first. An overloaded or rate-limited Gemini model is tried again twice, after 1 and 3 seconds, and `gemini-3.8-flash` is tried when the first model is unavailable. After that, a failed model call stays a failure.
 
 Each model prompt is one compiled context pack: contract, failure, changed files, constraints, and a truncation report under a token budget. Raw verifier logs stay artifacts.
 
@@ -165,10 +142,29 @@ workflow:
 
 `implementer: claude` shells out to an already-authenticated Claude Code CLI (`claude -p`). If `claude` is not on `PATH`, the run fails instead of inventing a step. The reviewer is a checker that cannot write files. Agents pass the decision record, not transcripts.
 
+## Editors through MCP
+
+`bin/proofloop-mcp.mjs` is an MCP server over stdio. An editor can start a run, follow it, cancel it
+and read its proof. Copy [`cursor-mcp-config.json`](cursor-mcp-config.json) into your editor's MCP
+settings and fill in the paths. It reads the model settings, and nothing else, from ProofLoop's own
+`.env.local`.
+
+| Setting | Meaning |
+|---|---|
+| `PROOFLOOP_ALLOWED_PROJECTS` | Folders the editor may use, separated by `:`. Default: the current folder |
+| `PROOFLOOP_GATEWAY` | `safety-proxy` sends the agent's file reads and edits through [Safety Proxy](https://github.com/StanchPillow55/Safety-Proxy-MCP-Tools) |
+| `PROOFLOOP_SAFETY_PROXY_DIR` | The Safety Proxy checkout. Needed when the gateway is on |
+| `PROOFLOOP_SAFETY_PROXY_PYTHON` | Its Python, if not `.venv/bin/python` in that checkout |
+
+The MCP server uses the gateway unless `proofloop.yaml` says `gateway: none` and `PROOFLOOP_GATEWAY`
+is unset. Test edits are always denied there, and a proved run is accepted without asking, as the `accept` setting says.
+Without a safety model, Safety Proxy decides by its rules alone; `FAIL_SAFE_DENY=true` makes it
+deny every call instead.
+
 ## Model, license, and dependencies
 
 - **License:** [MIT](LICENSE), Copyright 2026 Bradley Haraguchi.
-- **Model:** `gemini-3.8-flash` through the Gemini API (`@google/genai`) when `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. Override it with `GEMINI_MODEL`. If that call is missing or fails, ProofLoop tries the open model at `PROOFLOOP_OPEN_BASE_URL` (`PROOFLOOP_OPEN_MODEL`, default `llama3.1` only when the base URL is set). If that call is missing or fails, the local compiler and the deterministic double are used. `llama3.1` is the instruct model Ollama serves under that tag. `gemma-4-31b-it` accepts the same Gemini request, but the app route then returned HTTP 503 and HTTP 500, so it is not the configured Gemini model.
+- **Model:** `gemini-3.5-flash` through the Gemini API (`@google/genai`) when `GEMINI_API_KEY` or `GOOGLE_API_KEY` is set. Override it with `GEMINI_MODEL`. If that call is missing or fails, ProofLoop tries the open model at `PROOFLOOP_OPEN_BASE_URL` (`PROOFLOOP_OPEN_MODEL`, default `llama3.1` only when the base URL is set). If that call is missing or fails, the local compiler and the deterministic double are used. `llama3.1` is the instruct model Ollama serves under that tag. `gemma-4-31b-it` accepts the same Gemini request, but the app route then returned HTTP 503 and HTTP 500, so it is not the configured Gemini model.
 - **Key dependencies:** Next.js, React, `@google/genai`, and `typescript` (used at runtime to compile the signup fixture before the isolated VM runs it).
 
 ## Agent
@@ -223,4 +219,13 @@ Reads, writes, deletes, diffs, status, and shell commands go through the workspa
 
 ```bash
 npm test
+npm run typecheck
+npm run lint
 ```
+
+Tests that need something extra are skipped, with the reason, unless you set it:
+
+- `PROOFLOOP_SAFETY_PROXY_DIR`: the gateway tests.
+- `PROOFLOOP_DOGFOOD_DIR`: the tests that repair a broken Safety Proxy checkout. Section 2 of
+  [`docs/DOGFOODING.md`](docs/DOGFOODING.md) describes that checkout.
+- `PROOFLOOP_LIVE_TESTS=1` and a Gemini key: the live model test. It uses your quota.

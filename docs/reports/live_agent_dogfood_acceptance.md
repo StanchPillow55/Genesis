@@ -15,20 +15,20 @@ Key outcomes:
 1. **Live Autonomous Self-Healing:** The Gemini model independently analyzed the verifier test failure (`AssertionError: assert '' is None` on `SafetyScore.error`), inspected `models/__init__.py`, and proposed a minimal surgical patch (`error: Optional[str] = None`). No hard-coded repair or human intervention was injected.
 2. **MCP Gateway Mediation & Auditing:** The agent's `write_file` proposal was executed strictly through the Safety-Proxy MCP Gateway (`proxy.mcp_gateway`). Safety-Proxy evaluated DSL policies, ran model risk scoring (`risk=0.500 < 0.70`), verified upstream execution, and persisted immutable audit records in SQLite (`decisions.db`).
 3. **Truth Oracle Process Separation:** ProofLoop verified the repair using an unmediated, isolated process choke point (`.venv/bin/python -m pytest models/test_adapters.py::TestSafetyScore`), completely bypassing the MCP Gateway. The verifier passed with exit code 0, generating an authenticated proof record (`proofAllowsDone: true`).
-4. **Hermetic Worktree Isolation & Fixture Preservation:** The original dogfood fixture at `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools` and external duplicate checkouts remained 100% pristine and untouched throughout all live runs.
+4. **Hermetic Worktree Isolation & Fixture Preservation:** The original dogfood fixture at `~/proofloop/dogfood/Safety-Proxy-MCP-Tools` and external duplicate checkouts remained 100% pristine and untouched throughout all live runs.
 5. **Headless Daemon & CLI Usability:** The user-facing `proofloop run` workflow and `proofloopd` daemon successfully integrated with `gateway: safety-proxy` configured in `proofloop.yaml`, establishing end-to-end usability from CLI invocation to automated branch creation (`proofloop/<rev>-<slug>`).
 
 ---
 
 ## 2. Environment & Repository Baseline
 
-All repositories exist as independent Git checkouts under `/Users/bradleyharaguchi/proofloop`:
+All repositories exist as independent Git checkouts under `~/proofloop`:
 
 | Component | Path | Commit / Baseline | Status |
 | :--- | :--- | :--- | :--- |
-| **ProofLoop Runtime** | `/Users/bradleyharaguchi/proofloop/proof-loop` | `d06c5b1` + active fixes | Active / Validated (88 tests pass) |
-| **Safety-Proxy Gateway** | `/Users/bradleyharaguchi/proofloop/safety-proxy` | `84c3d28` | Clean / Baseline |
-| **Dogfood Repository** | `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `a75d7d6` | Pristine / Untouched |
+| **ProofLoop Runtime** | `~/proofloop/proof-loop` | `d06c5b1` + active fixes | Active / Validated (88 tests pass) |
+| **Safety-Proxy Gateway** | `~/proofloop/safety-proxy` | `84c3d28` | Clean / Baseline |
+| **Dogfood Repository** | `~/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `a75d7d6` | Pristine / Untouched |
 | **Live LLM Model** | Google Gemini `gemini-3.5-flash` (fallback: `3.8-flash`) | API Key loaded via `.env.local` | Live HTTP Inference Verified |
 
 ---

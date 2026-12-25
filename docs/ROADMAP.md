@@ -21,7 +21,7 @@ Goal → controlled agent execution → externally verified completion on a **lo
    (`proofAllowsDone`). Otherwise stop honestly without claiming done.
 6. **Accept** → `proofloop/<short>-<slug>` branch, or **Discard** → remove the worktree.
 
-Unit suite: 55/55. Dogfood: see [`DOGFOODING.md`](DOGFOODING.md).
+Dogfood: see [`DOGFOODING.md`](DOGFOODING.md).
 
 ## v0.1.1 — dogfood (done)
 
@@ -32,23 +32,13 @@ Confirmed-good: worktree isolation, write-policy denial, out-of-contract command
 proof-gated termination (including correct refusal on model/verifier failure), deterministic
 `init` detection.
 
-Priority-reordering findings (full list in `DOGFOODING.md`):
-
-- **F5 (top):** context selection walks a repo alphabetically and caps at 40 files, so a
-  large repo can hand the model bounded-but-irrelevant files. This is now the top pre-v0.2
-  correctness fix.
-- **F3:** model `gemini-3.8-flash` 503s intermittently and the loop has no retry/backoff.
-- **F1 / F6:** per-path write policy mostly reduces to `write.globs`, and test-path
-  detection is JS/TS-only (Python `test_*.py` is not auto-protected).
-- **§ Sandbox:** verifier commands run with full user privileges (see v0.2).
+The findings (F1 to F6) are fixed; see [`FINDINGS.md`](FINDINGS.md).
 
 ## v0.2 — sandbox + persistent run DB
 
-- Put a real **sandbox** beneath `src/lib/command-choke.ts` (the single place every verifier
-  shell starts): constrain filesystem, network, and privileges. **Mandatory before running
-  untrusted repos.**
-- Persist runs and proofs so history and evidence survive restarts.
-- Fold in F5/F3 fixes (relevance-first context selection; model retry/backoff).
+- **Done on macOS:** a sandbox beneath `src/lib/command-choke.ts`, the single place every verifier
+  shell starts. Still to do: Linux. **Mandatory before running untrusted repos.**
+- Persist runs so history survives restarts. Proof files are already written.
 
 ## v0.3 — agent adapters + role handoffs
 
@@ -59,13 +49,14 @@ Priority-reordering findings (full list in `DOGFOODING.md`):
 
 - Generalize today's concrete actions (write/delete/shell) and verifiers (shell exit 0)
   into pluggable **action** and **verifier** interfaces.
-- Add **MCP** as the connector layer. Division of ownership: **ProofLoop owns the contract,
+- **Started:** an MCP server for editors, and optional file access through Safety Proxy. Extend **MCP** to
+  the general connector layer. Division of ownership: **ProofLoop owns the contract,
   policy, state, and proof; MCP owns connectivity.** MCP is not the trust boundary.
 - This is the generalization of the current **Contract → action → verifier** model.
 
 ## v0.5 — daemon + triggers
 
-Run headlessly as a daemon, triggered by events (commits, CI, schedules), not only a browser.
+The daemon (`proofloopd`) and `proofloop run` exist. Still to do: runs triggered by events (commits, CI, schedules), not only a browser.
 
 ## v0.6 — workflow templates
 

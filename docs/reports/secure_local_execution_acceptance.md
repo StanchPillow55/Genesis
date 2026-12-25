@@ -36,13 +36,13 @@ Milestones 5 and 5.1 harden and verify the operational and security containment 
 
 ## 2. Canonical Repository Checkpoints
 
-All repositories are independently Git-managed checkouts under `/Users/bradleyharaguchi/proofloop`:
+All repositories are independently Git-managed checkouts under `~/proofloop`:
 
 | Repository | Canonical Path | Branch | Commit Hash | Cleanliness Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **ProofLoop Verification Runtime** | `/Users/bradleyharaguchi/proofloop/proof-loop` | `main` | `e10d6aa` + M5 updates | Working tree clean |
-| **Safety-Proxy MCP Gateway** | `/Users/bradleyharaguchi/proofloop/safety-proxy` | `main` | `84c3d28` | Pristine (`decisions.db` audit store active) |
-| **Protected Dogfood Fixture** | `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `main` | `a75d7d6` | Pristine (`models/__init__.py` untouched) |
+| **ProofLoop Verification Runtime** | `~/proofloop/proof-loop` | `main` | `e10d6aa` + M5 updates | Working tree clean |
+| **Safety-Proxy MCP Gateway** | `~/proofloop/safety-proxy` | `main` | `84c3d28` | Pristine (`decisions.db` audit store active) |
+| **Protected Dogfood Fixture** | `~/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `main` | `a75d7d6` | Pristine (`models/__init__.py` untouched) |
 
 ---
 
@@ -213,9 +213,9 @@ Cursor communicates with ProofLoop using the Model Context Protocol over stdio.
 
 ### Cursor Configuration: `.cursor/mcp.json`
 Configured at:
-- `/Users/bradleyharaguchi/proofloop/.cursor/mcp.json` (Umbrella root)
-- `/Users/bradleyharaguchi/proofloop/proof-loop/.cursor/mcp.json` (ProofLoop checkout)
-- `/Users/bradleyharaguchi/.cursor/mcp.json` (Global user config)
+- `~/proofloop/.cursor/mcp.json` (Umbrella root)
+- `~/proofloop/proof-loop/.cursor/mcp.json` (ProofLoop checkout)
+- `~/.cursor/mcp.json` (Global user config)
 
 ```json
 {
@@ -225,11 +225,11 @@ Configured at:
       "args": [
         "--import",
         "tsx",
-        "/Users/bradleyharaguchi/proofloop/proof-loop/src/mcp-server.ts"
+        "~/proofloop/proof-loop/src/mcp-server.ts"
       ],
       "env": {
         "PROOFLOOP_GATEWAY": "safety-proxy",
-        "PROOFLOOP_ALLOWED_PROJECTS": "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools"
+        "PROOFLOOP_ALLOWED_PROJECTS": "~/proofloop/dogfood/Safety-Proxy-MCP-Tools"
       }
     }
   }
@@ -240,13 +240,13 @@ Configured at:
 While automated stdio client tests (`ide-mcp-stdio.test.ts` and `ide-mcp-e2e.test.ts`) confirm complete JSON-RPC 2.0 conformance and tool execution headlessly, interactive GUI acceptance requires manual verification in the running Cursor application:
 
 1. **Verify Connection in Cursor:**
-   - Open Cursor with project workspace `/Users/bradleyharaguchi/proofloop`.
+   - Open Cursor with project workspace `~/proofloop`.
    - Open **Cursor Settings** -> **MCP**.
    - Confirm server `proofloop` is displayed with a green status indicator and reports all 7 tools discovered.
 2. **Execute Verification Prompt in Chat:**
    - In Cursor Chat (in **Agent Mode**), enter the following verification request:
      ```text
-     Run ProofLoop verification on /Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools with goal "Fix SafetyScore regression in models/__init__.py so error defaults to None and test passes"
+     Run ProofLoop verification on ~/proofloop/dogfood/Safety-Proxy-MCP-Tools with goal "Fix SafetyScore regression in models/__init__.py so error defaults to None and test passes"
      ```
 3. **Observe Mediated Workflow:**
    - Cursor calls `proofloop_start_verification`.
@@ -282,7 +282,7 @@ While automated stdio client tests (`ide-mcp-stdio.test.ts` and `ide-mcp-e2e.tes
 {
   "name": "proofloop_start_verification",
   "arguments": {
-    "projectPath": "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools",
+    "projectPath": "~/proofloop/dogfood/Safety-Proxy-MCP-Tools",
     "goal": "Fix SafetyScore regression in models/__init__.py so error defaults to None and test passes",
     "acceptStrategy": "branch",
     "agentBackend": "gemini",
@@ -298,7 +298,7 @@ While automated stdio client tests (`ide-mcp-stdio.test.ts` and `ide-mcp-e2e.tes
   "status": "running",
   "goal": "Fix SafetyScore regression in models/__init__.py so error defaults to None and test passes",
   "acceptStrategy": "branch",
-  "workspaceRoot": "/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools"
+  "workspaceRoot": "~/proofloop/dogfood/Safety-Proxy-MCP-Tools"
 }
 ```
 
@@ -308,7 +308,7 @@ While automated stdio client tests (`ide-mcp-stdio.test.ts` and `ide-mcp-e2e.tes
 {
   "name": "proofloop_start_verification",
   "arguments": {
-    "projectPath": "/Users/bradleyharaguchi/proofloop/safety-proxy"
+    "projectPath": "~/proofloop/safety-proxy"
   }
 }
 ```
@@ -316,7 +316,7 @@ While automated stdio client tests (`ide-mcp-stdio.test.ts` and `ide-mcp-e2e.tes
 ```json
 {
   "code": -32602,
-  "message": "Unauthorized project path: \"/Users/bradleyharaguchi/proofloop/safety-proxy\" is not within authorized workspace roots (/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools). Access denied."
+  "message": "Unauthorized project path: \"~/proofloop/safety-proxy\" is not within authorized workspace roots (~/proofloop/dogfood/Safety-Proxy-MCP-Tools). Access denied."
 }
 ```
 

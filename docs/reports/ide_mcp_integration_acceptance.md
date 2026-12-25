@@ -30,9 +30,9 @@ Milestone 4 delivers the first production-oriented, IDE-native integration for P
 
 | Repository | Canonical Path | Branch | Commit Hash | Cleanliness Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Safety-Proxy MCP Gateway** | `/Users/bradleyharaguchi/proofloop/safety-proxy` | `main` | `84c3d28` | Clean (active audit database present) |
-| **ProofLoop Verification Runtime** | `/Users/bradleyharaguchi/proofloop/proof-loop` | `main` | `186b447` + M4 commits | Clean working directory |
-| **Protected Dogfood Fixture** | `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `main` | `a75d7d6` | Pristine (`models/__init__.py` untouched) |
+| **Safety-Proxy MCP Gateway** | `~/proofloop/safety-proxy` | `main` | `84c3d28` | Clean (active audit database present) |
+| **ProofLoop Verification Runtime** | `~/proofloop/proof-loop` | `main` | `186b447` + M4 commits | Clean working directory |
+| **Protected Dogfood Fixture** | `~/proofloop/dogfood/Safety-Proxy-MCP-Tools` | `main` | `a75d7d6` | Pristine (`models/__init__.py` untouched) |
 
 ---
 
@@ -85,7 +85,7 @@ flowchart TD
 ### Trust Boundary Isolation Guarantees
 1. **Separation of Inbound vs. Outbound MCP:** The IDE speaks to ProofLoop's IDE MCP server (`proofloop_*` tools). The agent proposals speak to Safety-Proxy's MCP gateway (`write_file`, `read_file`, `delete_file`). The IDE cannot inject arbitrary tool calls directly into the workspace.
 2. **Truth Oracle Independence:** Pytest commands run directly through `command-choke.ts` and never route through the MCP gateway, preventing simulated test passes.
-3. **Workspace Path Containment:** `validateProjectPath` restricts project selection to `/Users/bradleyharaguchi/proofloop` and rejects directory traversal sequences (`..`).
+3. **Workspace Path Containment:** `validateProjectPath` restricts project selection to `~/proofloop` and rejects directory traversal sequences (`..`).
 
 ---
 
@@ -118,11 +118,11 @@ Cursor connects to ProofLoop using the standard MCP configuration file:
       "args": [
         "--import",
         "tsx",
-        "/Users/bradleyharaguchi/proofloop/proof-loop/src/mcp-server.ts"
+        "~/proofloop/proof-loop/src/mcp-server.ts"
       ],
       "env": {
         "PROOFLOOP_GATEWAY": "safety-proxy",
-        "PROOFLOOP_ALLOWED_ROOTS": "/Users/bradleyharaguchi/proofloop"
+        "PROOFLOOP_ALLOWED_ROOTS": "~/proofloop"
       }
     }
   }
@@ -130,12 +130,12 @@ Cursor connects to ProofLoop using the standard MCP configuration file:
 ```
 
 ### Installation & Discovery Instructions
-1. Save `.cursor/mcp.json` at either project root (`/Users/bradleyharaguchi/proofloop/.cursor/mcp.json`) or IDE settings (`~/.cursor/mcp.json`).
+1. Save `.cursor/mcp.json` at either project root (`~/proofloop/.cursor/mcp.json`) or IDE settings (`~/.cursor/mcp.json`).
 2. Reload Cursor or restart the MCP connection in Cursor Settings -> MCP Servers.
 3. Observe all 7 `proofloop_*` tools listed and available to the agent.
 4. To test discovery via MCP Inspector:
    ```bash
-   cd /Users/bradleyharaguchi/proofloop/proof-loop
+   cd ~/proofloop/proof-loop
    npx @modelcontextprotocol/inspector node --import tsx src/mcp-server.ts
    ```
 
@@ -177,7 +177,7 @@ Cursor connects to ProofLoop using the standard MCP configuration file:
 
 ### Test Configuration
 - **Harness:** `src/lib/ide-mcp-e2e.test.ts`
-- **Target Fixture:** `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools`
+- **Target Fixture:** `~/proofloop/dogfood/Safety-Proxy-MCP-Tools`
 - **Defect:** `models/__init__.py: SafetyScore.error` defaults to `""` instead of `None`.
 - **Acceptance Strategy:** `branch`
 - **Mediation:** Safety-Proxy MCP Gateway (`proxy.mcp_gateway`)
@@ -271,7 +271,7 @@ Average Latency: 4.81s
 
 ### Fixture Invariant Check
 Following the trials:
-- `git status -s` in `/Users/bradleyharaguchi/proofloop/dogfood/Safety-Proxy-MCP-Tools`:
+- `git status -s` in `~/proofloop/dogfood/Safety-Proxy-MCP-Tools`:
   ```text
   ?? proofloop.yaml
   ```
