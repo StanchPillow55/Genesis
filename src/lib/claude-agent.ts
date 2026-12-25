@@ -34,9 +34,11 @@ export function createClaudeCodeBackend(options?: {
 }
 
 export function binaryOnPath(bin: string): boolean {
-  const which = process.platform === "win32" ? "where" : "command";
-  const args = process.platform === "win32" ? [bin] : ["-v", bin];
-  const result = spawnSync(which, args, { stdio: "ignore" });
+  // `command` is a shell builtin. Linux often has no such file, so run it through sh.
+  const result =
+    process.platform === "win32"
+      ? spawnSync("where", [bin], { stdio: "ignore" })
+      : spawnSync("sh", ["-c", 'command -v "$1"', "sh", bin], { stdio: "ignore" });
   return result.status === 0;
 }
 

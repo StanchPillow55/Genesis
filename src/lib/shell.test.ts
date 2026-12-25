@@ -5,6 +5,9 @@ import path from "node:path";
 import test from "node:test";
 import { isSandboxAvailable, runShellCommand, sanitizeEnvironment } from "./shell";
 
+/** Why containment tests cannot run here, or false when they can. */
+const sandboxSkip = isSandboxAvailable() ? false : "No OS sandbox is available on this platform.";
+
 test("sanitizeEnvironment redacts sensitive credentials, tokens, and library injection variables", () => {
   const dirty = {
     PATH: "/bin:/usr/bin",
@@ -55,9 +58,7 @@ test("runShellCommand does not leak sensitive environment variables to verifier 
   }
 });
 
-test("runShellCommand under sandbox blocks unauthorized network egress", async () => {
-  if (!isSandboxAvailable()) return;
-
+test("runShellCommand under sandbox blocks unauthorized network egress", { skip: sandboxSkip }, async () => {
   const res = await runShellCommand("nc -z -w 1 8.8.8.8 53", {
     sandbox: { allowNetwork: false },
     timeoutMs: 5000,
@@ -65,9 +66,7 @@ test("runShellCommand under sandbox blocks unauthorized network egress", async (
   assert.notEqual(res.exitCode, 0, "Network call must fail under sandbox");
 });
 
-test("runShellCommand under sandbox prevents write escapes outside cwd", async () => {
-  if (!isSandboxAvailable()) return;
-
+test("runShellCommand under sandbox prevents write escapes outside cwd", { skip: sandboxSkip }, async () => {
   const testDir = path.join(os.homedir(), ".proofloop_sandbox_escape_test_" + Date.now());
   const escapeTarget = path.join(testDir, "escape.txt");
   mkdirSync(testDir, { recursive: true });
@@ -92,9 +91,7 @@ test("runShellCommand under sandbox prevents write escapes outside cwd", async (
   }
 });
 
-test("runShellCommand under sandbox prevents unauthorized reads of private credential files", async () => {
-  if (!isSandboxAvailable()) return;
-
+test("runShellCommand under sandbox prevents unauthorized reads of private credential files", { skip: sandboxSkip }, async () => {
   const privateDir = path.join(os.homedir(), ".proofloop_private_cred_test_" + Date.now());
   const secretFile = path.join(privateDir, "id_rsa");
   mkdirSync(privateDir, { recursive: true });
@@ -118,9 +115,7 @@ test("runShellCommand under sandbox prevents unauthorized reads of private crede
   }
 });
 
-test("runShellCommand under sandbox blocks symlink read traversal escape", async () => {
-  if (!isSandboxAvailable()) return;
-
+test("runShellCommand under sandbox blocks symlink read traversal escape", { skip: sandboxSkip }, async () => {
   const privateDir = path.join(os.homedir(), ".proofloop_symlink_read_test_" + Date.now());
   const secretFile = path.join(privateDir, "secret_token.txt");
   mkdirSync(privateDir, { recursive: true });
@@ -146,9 +141,7 @@ test("runShellCommand under sandbox blocks symlink read traversal escape", async
   }
 });
 
-test("runShellCommand under sandbox blocks symlink write traversal escape", async () => {
-  if (!isSandboxAvailable()) return;
-
+test("runShellCommand under sandbox blocks symlink write traversal escape", { skip: sandboxSkip }, async () => {
   const forbiddenDir = path.join(os.homedir(), ".proofloop_symlink_write_test_" + Date.now());
   const forbiddenFile = path.join(forbiddenDir, "target.txt");
   mkdirSync(forbiddenDir, { recursive: true });
